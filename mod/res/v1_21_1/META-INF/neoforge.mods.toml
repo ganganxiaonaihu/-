@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+issueTrackerURL="https://github.com/ganganxiaonaihu/-/issues"
+
+[[mods]]
+modId="kiramc"
+version="1.5.0"
+displayName="KiraAI · Minecraft Bridge (NeoForge 1.21.1)"
+authors="小奶狐"
+description='''让 KiraAI 的「我的世界连接器」插件连上 NeoForge 1.21.1 客户端：聊天/语音双向、指令执行、状态上报。'''
+
+[[dependencies.kiramc]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.kiramc]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.22)"
+ordering="NONE"
+side="CLIENT"

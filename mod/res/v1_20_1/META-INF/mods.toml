@@ -1,0 +1,29 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="kiramc"
+version="1.8.0"
+displayName="KiraAI MC Bridge (我的世界连接器)"
+authors="KiraAI"
+description='''
+把 Minecraft 接进 KiraAI：聊天框打 # + 文字就能找她，她的话同时显示在聊天栏并念出来；也可以按住 V 说话；还能替你在游戏里执行原版指令（走数据包，不占聊天输入框）。
+
+需要本机运行 KiraAI 并启用 kira_mc 插件（默认桥地址 127.0.0.1:18765）。
+连接是自动重试的：KiraAI 没开也不会掉线，开了会自动接上。
+'''
+
+[[dependencies.kiramc]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47,)"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.kiramc]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.20.1,1.20.2)"
+    ordering="NONE"
+    side="CLIENT"
