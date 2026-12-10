@@ -28,6 +28,8 @@ public final class BridgeConfig {
     public int state_interval_ticks = 100;
     public boolean voice_enabled = true;
     public int voice_max_seconds = 30;
+    /** 指定录音设备（按名字模糊匹配，比如 Realtek / 麦克风阵列）；留空=自动挑有声音的设备。 */
+    public String voice_device = "";
     /** 是否允许执行 KiraAI 下发的指令（插件侧还有白名单，这里是第二道闸）。 */
     public boolean commands_enabled = true;
     /** 模组侧每分钟指令上限。 */
@@ -80,6 +82,9 @@ public final class BridgeConfig {
         }
         if (port <= 0 || port > 65535) {
             port = 18765;
+        }
+        if (voice_device == null) {
+            voice_device = "";
         }
         if (token == null) {
             token = "";

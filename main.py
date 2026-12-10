@@ -25,7 +25,7 @@ from pathlib import Path
 
 from core.adapter.capabilities import IMCapability
 from core.chat.message_elements import Record, Text
-from core.chat.message_utils import KiraIMMessage, KiraMessageEvent, MessageChain
+from core.chat.message_utils import KiraIMMessage, KiraIMSentResult, KiraMessageEvent, MessageChain
 from core.chat.session import Group, User
 from core.plugin import BasePlugin, Priority, logger, on, register
 from core.plugin.pages import PageMenu, PluginPage
@@ -86,6 +86,8 @@ class KiraMcPlugin(BasePlugin):
         self._recent_events = deque(maxlen=8)
         self._last_world = ""
         self._auto_next_ts = 0.0
+        self._suppress_app_until = 0.0
+        self._wrapped_cap = None
         self._event_cooldowns: dict[str, float] = {}
         self._last_proactive_event = 0.0
 
@@ -165,6 +167,7 @@ class KiraMcPlugin(BasePlugin):
         await self._start_bridge()
         await self._ensure_adapter()
         await self._resolve_session_mode()
+        self._wrap_app_delivery()
         self._probe_models()
 
         self._speech_queue = asyncio.Queue()
@@ -185,6 +188,7 @@ class KiraMcPlugin(BasePlugin):
         )
 
     async def terminate(self):
+        self._restore_app_delivery()
         self._initialized = False
         watcher, self._watcher = self._watcher, None
         if watcher is not None:
@@ -1067,6 +1071,8 @@ class KiraMcPlugin(BasePlugin):
             if not lines:
                 return
             game_turn = self._batch_from_game(event) and self._game_active()
+            if game_turn:
+                self._suppress_app_until = time.time() + 120.0
             recent_game = bool(self._last_game_inbound_ts) and (time.time() - self._last_game_inbound_ts) < 180
             if game_turn or recent_game:
                 lines.append(
@@ -1115,6 +1121,66 @@ class KiraMcPlugin(BasePlugin):
         "pet_near": 600.0,
         "hunger": 600.0,
     }
+
+    def _mod_connected(self) -> bool:
+        """模组 60 秒内还轮询过 = 游戏确实开着（比 120 秒宽限更准）。"""
+        state = self._state
+        if state is None:
+            return False
+        try:
+            return (time.time() - float(state.stats().get("last_poll_ts", 0) or 0)) < 30.0
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _wrap_app_delivery(self) -> None:
+        """游戏进行中拦截发往 App 的回复（内存/历史仍照常记录）。"""
+        try:
+            adapter_name = (self._merge_sid or "").split(":", 1)[0] or "default"
+            adapter = self.ctx.adapter_mgr.get_adapter(adapter_name)
+            if adapter is None:
+                return
+            cap = adapter.get_capability(IMCapability)
+            if getattr(cap, "_kira_mc_wrapped", False):
+                self._wrapped_cap = cap
+                return
+            orig_direct = cap.send_direct_message
+            orig_group = cap.send_group_message
+
+            async def send_direct(user_id, message):
+                if time.time() < self._suppress_app_until and self._mod_connected():
+                    logger.info("%s 游戏回合：拦截一条发往 App 的回复", _TAG)
+                    return KiraIMSentResult()
+                return await orig_direct(user_id, message)
+
+            async def send_group(group_id, message):
+                if time.time() < self._suppress_app_until and self._mod_connected():
+                    logger.info("%s 游戏回合：拦截一条发往 App 的回复", _TAG)
+                    return KiraIMSentResult()
+                return await orig_group(group_id, message)
+
+            cap.send_direct_message = send_direct
+            cap.send_group_message = send_group
+            cap._kira_mc_wrapped = True
+            cap._kira_mc_orig = (orig_direct, orig_group)
+            self._wrapped_cap = cap
+            logger.info("%s 已启用「游戏期间不推 App」拦截器（%s）", _TAG, adapter_name)
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 挂载 App 拦截器失败", _TAG, exc_info=True)
+
+    def _restore_app_delivery(self) -> None:
+        cap = self._wrapped_cap
+        self._wrapped_cap = None
+        if cap is None:
+            return
+        try:
+            orig = getattr(cap, "_kira_mc_orig", None)
+            if orig:
+                cap.send_direct_message, cap.send_group_message = orig
+            for attr in ("_kira_mc_wrapped", "_kira_mc_orig"):
+                if hasattr(cap, attr):
+                    delattr(cap, attr)
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 恢复 App 发送失败", _TAG, exc_info=True)
 
     async def _maybe_react_to_event(self, event_type: str, text: str, player: str = "") -> None:
         """游戏事件（村庄/钻石/被围/血少）→ 她主动说一句。"""
@@ -1240,6 +1306,7 @@ class KiraMcPlugin(BasePlugin):
             sid = str(getattr(session, "sid", "") or "")
             if not sid:
                 return
+            self._suppress_app_until = 0.0
             if sid in self._speech_buffers:
                 self._flush_speech(sid)
         except Exception:  # noqa: BLE001

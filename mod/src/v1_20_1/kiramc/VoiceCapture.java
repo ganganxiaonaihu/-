@@ -6,6 +6,7 @@ import org.apache.logging.log4j.Logger;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.DataLine;
+import javax.sound.sampled.Mixer;
 import javax.sound.sampled.TargetDataLine;
 import java.io.ByteArrayOutputStream;
 
@@ -13,6 +14,7 @@ import java.io.ByteArrayOutputStream;
  * 按住说话的录音器：16kHz / 16bit / 单声道 PCM，松开后封成 WAV 交给插件做识别。
  *
  * <p>录音与上传都在后台线程，绝不阻塞主线程。
+ * 会自动挑一个有声音的输入设备（Windows 默认输入设备经常是静音的虚拟声卡）。
  */
 public final class VoiceCapture {
 
@@ -28,6 +30,7 @@ public final class VoiceCapture {
     private Thread reader;
     private ByteArrayOutputStream pcm;
     private long startedAt;
+    private String chosenDevice = "";
 
     public VoiceCapture(BridgeConfig config, BridgeClient bridge, ChatHook chat) {
         this.config = config;
@@ -39,8 +42,11 @@ public final class VoiceCapture {
         return recording;
     }
 
-    /** 当前默认录音设备描述（给 /kira mic 用）。 */
+    /** 当前使用的录音设备描述（给 /kira mic 用）。 */
     public String describeMic() {
+        if (!chosenDevice.isEmpty()) {
+            return chosenDevice;
+        }
         AudioFormat format = new AudioFormat(
                 WavUtil.SAMPLE_RATE, WavUtil.SAMPLE_BITS, WavUtil.CHANNELS, true, false);
         try {
@@ -70,12 +76,12 @@ public final class VoiceCapture {
         AudioFormat format = new AudioFormat(
                 WavUtil.SAMPLE_RATE, WavUtil.SAMPLE_BITS, WavUtil.CHANNELS, true, false);
         try {
-            DataLine.Info info = new DataLine.Info(TargetDataLine.class, format);
-            if (!AudioSystem.isLineSupported(info)) {
+            TargetDataLine selected = pickLine(format);
+            if (selected == null) {
                 chat.show("§c[Kira] 找不到可用的麦克风");
                 return;
             }
-            line = (TargetDataLine) AudioSystem.getLine(info);
+            line = selected;
             line.open(format);
             line.start();
         } catch (Throwable error) {
@@ -92,8 +98,111 @@ public final class VoiceCapture {
         reader.setDaemon(true);
         reader.start();
         LOG.info("[kiramc] 录音开始：{}Hz/{}bit/{}ch，设备={}",
-                (int) WavUtil.SAMPLE_RATE, WavUtil.SAMPLE_BITS, WavUtil.CHANNELS, describeMic());
-        chat.show("§d[Kira] 🎤 正在听…松开 V 发送");
+                (int) WavUtil.SAMPLE_RATE, WavUtil.SAMPLE_BITS, WavUtil.CHANNELS, chosenDevice);
+        chat.show("§d[Kira] 🎤 正在听（" + shortDevice() + "）…松开 V 发送");
+    }
+
+    private String shortDevice() {
+        String name = chosenDevice;
+        if (name == null || name.isEmpty()) {
+            return "默认设备";
+        }
+        return name.length() > 18 ? name.substring(0, 18) + "…" : name;
+    }
+
+    /**
+     * 选输入设备：优先配置里指定的名字；否则逐个试录 250ms，挑峰值最高的。
+     * Windows 默认输入设备经常是“立体声混音/Iriun 虚拟麦克风”之类没声音的设备。
+     */
+    private TargetDataLine pickLine(AudioFormat format) {
+        DataLine.Info info = new DataLine.Info(TargetDataLine.class, format);
+        String wanted = config.voice_device == null ? "" : config.voice_device.trim().toLowerCase();
+        Mixer.Info[] mixers = AudioSystem.getMixerInfo();
+
+        if (!wanted.isEmpty()) {
+            TargetDataLine configured = openByName(mixers, info, wanted);
+            if (configured != null) {
+                return configured;
+            }
+            LOG.warn("[kiramc] 配置的麦克风不存在：{}", config.voice_device);
+        }
+
+        // 上一次自动选中的设备优先复用，避免每次都要探测
+        if (!chosenDevice.isEmpty()) {
+            TargetDataLine cached = openByName(mixers, info, chosenDevice.toLowerCase());
+            if (cached != null) {
+                return cached;
+            }
+        }
+
+        TargetDataLine best = null;
+        double bestRms = -1.0;
+        for (Mixer.Info mixerInfo : mixers) {
+            try {
+                Mixer mixer = AudioSystem.getMixer(mixerInfo);
+                if (!mixer.isLineSupported(info)) {
+                    continue;
+                }
+                double rms;
+                try (TargetDataLine probe = (TargetDataLine) mixer.getLine(info)) {
+                    probe.open(format);
+                    probe.start();
+                    byte[] buffer = new byte[3200];
+                    long sum = 0;
+                    int total = 0;
+                    long end = System.currentTimeMillis() + 250;
+                    while (System.currentTimeMillis() < end) {
+                        int read = probe.read(buffer, 0, buffer.length);
+                        if (read <= 0) {
+                            continue;
+                        }
+                        total += read;
+                        for (int i = 0; i + 1 < read; i += 2) {
+                            short sample = (short) ((buffer[i] & 0xFF) | (buffer[i + 1] << 8));
+                            sum += (long) sample * sample;
+                        }
+                    }
+                    probe.stop();
+                    rms = total > 0 ? Math.sqrt(sum / (total / 2.0)) : 0.0;
+                }
+                if (rms > bestRms) {
+                    bestRms = rms;
+                    chosenDevice = mixerInfo.getName() + " | " + mixerInfo.getDescription();
+                    best = (TargetDataLine) AudioSystem.getMixer(mixerInfo).getLine(info);
+                }
+            } catch (Throwable ignored) {
+                // 某个设备打不开就跳过
+            }
+        }
+        if (best != null) {
+            LOG.info("[kiramc] 自动选择麦克风：{}（RMS {}）", chosenDevice, String.format("%.1f", bestRms));
+            return best;
+        }
+        try {
+            return (TargetDataLine) AudioSystem.getLine(info);
+        } catch (Throwable error) {
+            return null;
+        }
+    }
+
+    private TargetDataLine openByName(Mixer.Info[] mixers, DataLine.Info info, String needle) {
+        for (Mixer.Info mixerInfo : mixers) {
+            String label = (mixerInfo.getName() + " " + mixerInfo.getDescription()).toLowerCase();
+            if (!label.contains(needle)) {
+                continue;
+            }
+            try {
+                Mixer mixer = AudioSystem.getMixer(mixerInfo);
+                if (!mixer.isLineSupported(info)) {
+                    continue;
+                }
+                chosenDevice = mixerInfo.getName() + " | " + mixerInfo.getDescription();
+                return (TargetDataLine) mixer.getLine(info);
+            } catch (Throwable ignored) {
+                // 打开失败继续找
+            }
+        }
+        return null;
     }
 
     public synchronized void stopAndSend() {
