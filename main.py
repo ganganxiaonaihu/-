@@ -83,6 +83,11 @@ class KiraMcPlugin(BasePlugin):
         self._merge_warned = False
         self._debug_inject_at = 0.0
         self._last_game_inbound_ts = 0.0
+        self._recent_events = deque(maxlen=8)
+        self._last_world = ""
+        self._auto_next_ts = 0.0
+        self._event_cooldowns: dict[str, float] = {}
+        self._last_proactive_event = 0.0
 
     # ------------------------------------------------------------------ 配置
     def _cfg_get(self, key, default=None):
@@ -656,7 +661,19 @@ class KiraMcPlugin(BasePlugin):
         if self._state is not None:
             self._state.record_chat(player, text)
 
-        if system and not self._cfg_bool("relay_system", False):
+        if system:
+            # 系统消息（死亡/成就/睡觉…）只作为“现场事件”记录，不触发回复
+            self._recent_events.append((time.time(), text))
+            lowered = text.lower()
+            if any(word in lowered for word in ("advancement", "challenge", "goal ")) or any(
+                word in text for word in ("进度", "成就")
+            ):
+                await self._maybe_react_to_event("advancement", text, player)
+            return
+
+        if kind == "event":
+            self._recent_events.append((time.time(), text))
+            await self._maybe_react_to_event(str(payload.get("event") or ""), text, player)
             return
         if (not system) and (not self._cfg_bool("respond_to_all", True)) and not addressed:
             return
@@ -788,9 +805,10 @@ class KiraMcPlugin(BasePlugin):
         limit = max(40, self._cfg_int("max_chat_chars", 180))
         segments: list[str] = []
         for line in str(text).splitlines():
-            line = line.strip()
-            if not line:
+            raw = line.strip()
+            if not raw:
                 continue
+            line = voice.clean_for_game(raw).strip() if self._cfg_bool("sanitize_game_text", True) else raw
             if len(line) <= limit:
                 segments.append(line)
                 continue
@@ -1017,6 +1035,29 @@ class KiraMcPlugin(BasePlugin):
                         "你现在就在主人身边、和他一起玩 Minecraft（不是旁观）："
                         + "，".join(details)
                     )
+            if state is not None:
+                world = str(getattr(state, "world", "") or getattr(state, "dim", "") or "")
+                if world and world != self._last_world:
+                    switched = bool(self._last_world)
+                    self._last_world = world
+                    self._recent_events.clear()
+                    if switched:
+                        lines.append("主人刚切换到新世界/存档：" + world)
+                age = time.time() - float(getattr(state, "updated_at", 0) or 0)
+                if age > 60:
+                    lines.append(f"（游戏状态是 {int(age)} 秒前的，可能已经变了）")
+                activity = self._describe_activity(state)
+                if activity:
+                    lines.append("主人现在正在：" + activity)
+            events = list(self._recent_events)[-4:]
+            if events:
+                lines.append(
+                    "最近发生："
+                    + "；".join(
+                        f"{time.strftime('%H:%M', time.localtime(ts))} {str(text)[:70]}"
+                        for ts, text in events
+                    )
+                )
             recent = self._state.recent_chat(min(6, self._cfg_int("recent_chat_lines", 6)))
             if recent:
                 lines.append(
@@ -1025,12 +1066,13 @@ class KiraMcPlugin(BasePlugin):
                 )
             if not lines:
                 return
-            recent_game = (time.time() - self._last_game_inbound_ts) < 180 if self._last_game_inbound_ts else False
-            if recent_game:
+            game_turn = self._batch_from_game(event) and self._game_active()
+            recent_game = bool(self._last_game_inbound_ts) and (time.time() - self._last_game_inbound_ts) < 180
+            if game_turn or recent_game:
                 lines.append(
-                    "主人刚刚就在游戏里跟你说话。这一轮请把注意力放在他和游戏上："
-                    "直接回应他说的事，顺着游戏里的情况聊；"
-                    "不要说自己正在吃饭/睡觉/看书而把他晾着，也不要说“等我忙完”。"
+                    "主人现在就在游戏里，这一轮把注意力放在他和游戏上：直接回应他说的事、顺着游戏里的情况聊。"
+                    "你自己原本的日程（吃饭、睡觉、看书、吃点心等）先放一边，等他不玩了再去；"
+                    "不要用“我正在忙别的/等我忙完”把他晾着。"
                 )
             content = "【Minecraft 现场】" + " ".join(lines) + "（回复会直接显示在游戏聊天栏）"
             system_prompt = getattr(req, "system_prompt", None)
@@ -1043,6 +1085,88 @@ class KiraMcPlugin(BasePlugin):
                 ))
         except Exception:  # noqa: BLE001
             logger.debug("%s 注入游戏状态失败", _TAG, exc_info=True)
+
+    _EVENT_COOLDOWNS = {
+        "ore_near": 300.0,
+        "rare_item": 300.0,
+        "fish": 300.0,
+        "advancement": 300.0,
+        "creeper": 120.0,
+        "afk": 600.0,
+        "sunrise": 1800.0,
+        "thunder": 900.0,
+        "nether": 600.0,
+        "end": 600.0,
+        "dimension": 600.0,
+        "village": 1800.0,
+        "monsters": 180.0,
+        "low_hp": 300.0,
+        "hurt": 120.0,
+        "death": 180.0,
+        "night": 1800.0,
+        "tool_low": 600.0,
+        "levelup": 300.0,
+        "spawner": 1800.0,
+        "enderman": 300.0,
+        "rain": 900.0,
+    }
+
+    async def _maybe_react_to_event(self, event_type: str, text: str, player: str = "") -> None:
+        """游戏事件（村庄/钻石/被围/血少）→ 她主动说一句。"""
+        if not self._cfg_bool("companion_events", True):
+            return
+        if not text or not self._game_active():
+            return
+        now = time.time()
+        cooldown = self._EVENT_COOLDOWNS.get(event_type, 300.0)
+        if now - self._event_cooldowns.get(event_type, 0.0) < cooldown:
+            return
+        if now - self._last_proactive_event < 60.0:
+            return
+        sid = self._merge_sid
+        if not sid:
+            return
+        prompt = (
+            f"（你注意到主人游戏里发生了：{text}。你现在正陪他玩，"
+            "用你自己的语气自然地跟他说一句，别像系统播报，也不要提这条提示。）"
+        )
+        try:
+            await self._publish_auto_notice(sid, prompt)
+            self._event_cooldowns[event_type] = now
+            self._last_proactive_event = now
+            logger.info("%s 主动互动（%s）：%s", _TAG, event_type, text[:60])
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 主动互动失败", _TAG, exc_info=True)
+
+    @staticmethod
+    def _describe_activity(state) -> str:
+        """把模组上报的状态拼成“玩家正在做什么”。"""
+        parts: list[str] = []
+        held = getattr(state, "held", "") or ""
+        if held:
+            parts.append("手持" + held)
+        look = getattr(state, "look", "") or ""
+        if look:
+            parts.append("准星对着" + look)
+        if getattr(state, "sleep", False):
+            parts.append("躺在床上睡觉")
+        if getattr(state, "ride", False):
+            parts.append("骑着载具")
+        if getattr(state, "water", False):
+            parts.append("在水里")
+        elif not getattr(state, "ground", True):
+            parts.append("在空中")
+        if getattr(state, "sprint", False):
+            parts.append("在奔跑")
+        elif getattr(state, "sneak", False):
+            parts.append("在潜行")
+        using = getattr(state, "using_item", "") or ""
+        if using:
+            parts.append("正在使用" + using)
+        armor = getattr(state, "armor", None)
+        if armor:
+            parts.append(f"护甲 {armor}")
+        return "，".join(parts)
 
     @staticmethod
     def _batch_from_game(event) -> bool:
@@ -1170,19 +1294,39 @@ class KiraMcPlugin(BasePlugin):
 
     # ------------------------------------------------------------------ 定时主动说话
     async def _auto_chat_loop(self) -> None:
-        """每隔一段时间主动找他说一句；间隔可配（秒），带抖动避免机械感。"""
+        """每 5 秒检查一次：到点就主动说一句，被跳过时短时间重试。
+
+        不再一次性 sleep 整个间隔——这样改配置立即生效，也不会因为重载插件而“消失很久”。
+        """
         while True:
-            interval = max(5, self._cfg_int("auto_chat_interval_seconds", 300))
-            jitter = max(0, min(90, self._cfg_int("auto_chat_jitter_percent", 20)))
-            factor = random.uniform(1.0 - jitter / 100.0, 1.0 + jitter / 100.0)
-            delay = max(5.0, interval * factor)
-            await asyncio.sleep(delay)
             try:
-                await self._auto_chat_once(interval)
+                await asyncio.sleep(5)
+                interval = max(5, self._cfg_int("auto_chat_interval_seconds", 300))
+                jitter = max(0, min(90, self._cfg_int("auto_chat_jitter_percent", 20)))
+                now = time.time()
+                if self._auto_next_ts <= 0:
+                    factor = random.uniform(1.0 - jitter / 100.0, 1.0 + jitter / 100.0)
+                    self._auto_next_ts = now + max(5.0, interval * factor)
+                    continue
+                if now < self._auto_next_ts:
+                    continue
+                if not self._cfg_bool("auto_chat_enabled", True):
+                    self._auto_next_ts = now + 30
+                    continue
+                outcome = await self._auto_chat_once(interval)
+                now = time.time()
+                if outcome == "fired":
+                    factor = random.uniform(1.0 - jitter / 100.0, 1.0 + jitter / 100.0)
+                    self._auto_next_ts = now + max(5.0, interval * factor)
+                elif outcome == "recent":
+                    self._auto_next_ts = now + max(30.0, min(90.0, interval * 0.3))
+                else:
+                    self._auto_next_ts = now + 30
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
-                logger.debug("%s 主动说话失败", _TAG, exc_info=True)
+                logger.debug("%s 主动说话循环异常", _TAG, exc_info=True)
+                await asyncio.sleep(30)
 
     async def _publish_auto_notice(self, sid: str, text: str) -> None:
         """发布主动说话触发事件（带 source=kira_mc_auto 标记，便于镜像回游戏）。"""
@@ -1222,16 +1366,16 @@ class KiraMcPlugin(BasePlugin):
         if cap is not None:
             cap.publish(event)
 
-    async def _auto_chat_once(self, interval: int) -> None:
+    async def _auto_chat_once(self, interval: int) -> str:
         if not self._cfg_bool("auto_chat_enabled", True):
-            return
+            return "disabled"
         if self._cfg_bool("auto_chat_only_in_game", True) and not self._game_active():
-            return
+            return "inactive"
         now = time.time()
         if now - self._last_user_ts < max(30.0, interval * 0.5):
-            return  # 刚聊过，别抢话
+            return "recent"
         if now - self._last_reply_ts < max(15.0, interval * 0.3):
-            return
+            return "recent"
 
         sid = self._merge_sid
         if not sid:
@@ -1241,7 +1385,7 @@ class KiraMcPlugin(BasePlugin):
             except Exception:  # noqa: BLE001
                 session = None
             if session is None:
-                return
+                return "inactive"
             sid = own
 
         prompt = self._cfg_str("auto_chat_prompt", DEFAULT_AUTO_PROMPT) or DEFAULT_AUTO_PROMPT
@@ -1250,8 +1394,10 @@ class KiraMcPlugin(BasePlugin):
             self._last_reply_ts = now  # 粗粒度防连发
             logger.info("%s 已触发主动说话（每 %s 秒 ±%s%%）", _TAG, interval,
                         self._cfg_int("auto_chat_jitter_percent", 20))
+            return "fired"
         except Exception as exc:  # noqa: BLE001
             logger.debug("%s 主动说话失败：%s", _TAG, exc)
+            return "error"
 
     # ------------------------------------------------------------------ 指令（可选）
     def _cmd_enabled(self) -> bool:

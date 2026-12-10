@@ -280,6 +280,40 @@ def _is_emoji(char: str) -> bool:
     return unicodedata.category(char) in ("So", "Sk")
 
 
+def _is_renderable(ch: str) -> bool:
+    """Minecraft 默认字体能渲染的字符（用于游戏聊天栏）。"""
+    code = ord(ch)
+    if ch in "\n\t ":
+        return True
+    if 0x21 <= code <= 0x7E:  # ASCII 可见字符
+        return True
+    if 0x2010 <= code <= 0x2027:  # — – ‘ ’ “ ” …
+        return True
+    if 0x3000 <= code <= 0x303F:  # 中文标点
+        return True
+    if 0x3040 <= code <= 0x30FF:  # 假名
+        return True
+    if 0x3400 <= code <= 0x4DBF or 0x4E00 <= code <= 0x9FFF:  # 汉字
+        return True
+    if 0xF900 <= code <= 0xFAFF:  # 兼容汉字
+        return True
+    if 0xFF01 <= code <= 0xFF60 or 0xFFE0 <= code <= 0xFFEF:  # 全角（排除半角假名/标点）
+        return True
+    if ch in "°±×÷":
+        return True
+    return False
+
+
+def clean_for_game(text: str) -> str:
+    """去掉 MC 字体渲染不了的字符（颜文字/emoji/泰文/谚文等），避免聊天栏出现 ?????。"""
+    if not text:
+        return ""
+    value = "".join(ch for ch in str(text) if _is_renderable(ch))
+    value = re.sub(r"[ \t\u3000]{2,}", " ", value)
+    value = re.sub(r"\n{3,}", "\n\n", value).strip()
+    return value
+
+
 def clean_for_speech(text: str, max_len: int = 200, strip_actions: bool = True) -> str:
     """把一条聊天文本收拾成适合 TTS 的纯文本。
 
@@ -288,7 +322,7 @@ def clean_for_speech(text: str, max_len: int = 200, strip_actions: bool = True) 
     """
     if not text:
         return ""
-    value = str(text)
+    value = clean_for_game(str(text))
     value = _TAG_RE.sub(" ", value)
     value = _PLACEHOLDER_RE.sub(" ", value)
     if strip_actions:
@@ -462,6 +496,7 @@ def amplify_wav(data: bytes, target_peak: float = 0.8, max_gain: float = 8.0) ->
 
 
 __all__ = [
+    "clean_for_game",
     "clean_for_speech",
     "SpeechBuffer",
     "wait_until_done",

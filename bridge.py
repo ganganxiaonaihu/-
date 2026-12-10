@@ -64,6 +64,20 @@ class GameState:
     game_time: int | None = None
     alive: bool = True
     updated_at: float = 0.0
+    # 玩家正在做什么
+    held: str = ""
+    using_item: str = ""
+    armor: int | None = None
+    xp: int | None = None
+    sprint: bool = False
+    sneak: bool = False
+    water: bool = False
+    ground: bool = True
+    sleep: bool = False
+    ride: bool = False
+    look: str = ""
+    yaw: float | None = None
+    pitch: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -79,12 +93,27 @@ class GameState:
             "game_time": self.game_time,
             "alive": self.alive,
             "updated_at": self.updated_at,
+            "held": self.held,
+            "using_item": self.using_item,
+            "armor": self.armor,
+            "xp": self.xp,
+            "sprint": self.sprint,
+            "sneak": self.sneak,
+            "water": self.water,
+            "ground": self.ground,
+            "sleep": self.sleep,
+            "ride": self.ride,
+            "look": self.look,
+            "yaw": self.yaw,
+            "pitch": self.pitch,
         }
 
 
 _STATE_FIELDS = (
     "hp", "food", "dim", "x", "y", "z", "world",
     "weather", "game_time", "alive",
+    "held", "using_item", "armor", "xp", "sprint", "sneak",
+    "water", "ground", "sleep", "ride", "look", "yaw", "pitch",
 )
 
 
@@ -134,12 +163,12 @@ class BridgeState:
                 if value is None:
                     continue
                 try:
-                    if key in ("hp", "x", "y", "z"):
+                    if key in ("hp", "x", "y", "z", "yaw", "pitch"):
                         value = float(value)
-                    elif key in ("food", "game_time"):
+                    elif key in ("food", "game_time", "armor", "xp"):
                         value = int(value)
-                    elif key == "alive":
-                        value = bool(value)
+                    elif key in ("alive", "sprint", "sneak", "water", "ground", "sleep", "ride"):
+                        value = value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
                     else:
                         value = str(value)
                 except (TypeError, ValueError):

@@ -132,6 +132,21 @@ public final class BridgeClient {
         outbox.offer(payload);
     }
 
+    /** 游戏事件（附近村庄/钻石/危险等），插件据此决定是否主动互动。 */
+    public void postEvent(String type, String text, String world) {
+        JsonObject payload = new JsonObject();
+        payload.addProperty("player", playerName == null ? "" : playerName);
+        payload.addProperty("kind", "event");
+        payload.addProperty("event", type == null ? "" : type);
+        payload.addProperty("text", text == null ? "" : text);
+        payload.addProperty("ts", System.currentTimeMillis() / 1000.0);
+        payload.addProperty("addressed", true);
+        if (world != null && !world.isEmpty()) {
+            payload.addProperty("world", world);
+        }
+        outbox.offer(payload);
+    }
+
     public void postState(JsonObject state) {
         if (state == null) {
             return;

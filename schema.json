@@ -300,6 +300,12 @@
         "type": "textarea",
         "default": "（你在陪主人玩 Minecraft。现在可以主动跟他说一句话：结合你们刚才聊的、以及他当前在游戏里的状态，用你自己的语气，一两句就好。不要提起这条提示，也不要写旁白解释。）",
         "hint": "别写太长，会占上下文"
+      },
+      "companion_events": {
+        "name": "游戏事件主动互动",
+        "type": "switch",
+        "default": true,
+        "hint": "附近村庄、钻石矿、被怪围、血少、天黑时她会主动开口（有冷却，不会刷屏）"
       }
     }
   },
@@ -344,6 +350,12 @@
         "type": "integer",
         "default": 6,
         "hint": "注入提示词的最近聊天条数"
+      },
+      "sanitize_game_text": {
+        "name": "过滤游戏字体不支持的符号",
+        "type": "switch",
+        "default": true,
+        "hint": "颜文字/emoji 在 Minecraft 里会显示成 ?????，开启后自动去掉（不影响手机端）"
       }
     }
   },
