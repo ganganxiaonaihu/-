@@ -82,6 +82,7 @@ class KiraMcPlugin(BasePlugin):
         self._merge_sid = ""
         self._merge_warned = False
         self._debug_inject_at = 0.0
+        self._last_game_inbound_ts = 0.0
 
     # ------------------------------------------------------------------ 配置
     def _cfg_get(self, key, default=None):
@@ -640,6 +641,7 @@ class KiraMcPlugin(BasePlugin):
         if not text:
             return
         self._last_user_ts = time.time()
+        self._last_game_inbound_ts = time.time()
         player = str(payload.get("player") or "").strip() or self._player_name()
         kind = str(payload.get("kind") or "chat")
         addressed = bool(payload.get("addressed", False))
@@ -997,10 +999,24 @@ class KiraMcPlugin(BasePlugin):
                     details.append(f"坐标 {state.x:.0f},{state.y:.0f},{state.z:.0f}")
                 if state.weather:
                     details.append(f"天气 {state.weather}")
+                if state.game_time is not None:
+                    hour = int(state.game_time) % 24000
+                    if hour < 12000:
+                        period = "白天"
+                    elif hour < 13000:
+                        period = "黄昏"
+                    elif hour < 23000:
+                        period = "夜晚"
+                    else:
+                        period = "清晨"
+                    details.append(f"游戏内时间 {period}")
                 if not state.alive:
                     details.append("状态 已死亡/等待重生")
                 if details:
-                    lines.append("你现在和主人一起在 Minecraft 里：" + "，".join(details))
+                    lines.append(
+                        "你现在就在主人身边、和他一起玩 Minecraft（不是旁观）："
+                        + "，".join(details)
+                    )
             recent = self._state.recent_chat(min(6, self._cfg_int("recent_chat_lines", 6)))
             if recent:
                 lines.append(
@@ -1009,6 +1025,13 @@ class KiraMcPlugin(BasePlugin):
                 )
             if not lines:
                 return
+            recent_game = (time.time() - self._last_game_inbound_ts) < 180 if self._last_game_inbound_ts else False
+            if recent_game:
+                lines.append(
+                    "主人刚刚就在游戏里跟你说话。这一轮请把注意力放在他和游戏上："
+                    "直接回应他说的事，顺着游戏里的情况聊；"
+                    "不要说自己正在吃饭/睡觉/看书而把他晾着，也不要说“等我忙完”。"
+                )
             content = "【Minecraft 现场】" + " ".join(lines) + "（回复会直接显示在游戏聊天栏）"
             system_prompt = getattr(req, "system_prompt", None)
             if not self._debug_inject_at or time.time() - self._debug_inject_at > 20:
