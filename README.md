@@ -5,7 +5,7 @@
 把 Minecraft 接进 KiraAI：**聊天框打 `#` + 一句话就能找她，她的回复同时“说话 + 显示文字”**；
 她也会听见你在游戏里的正常聊天，并能通过日志兜底在**任何 MC 版本**上工作。
 
-- 插件 ID：`naihu_minecraft`（当前 1.5.0）
+- 插件 ID：`naihu_minecraft`（当前 1.5.1）
 - 适配器平台：`minecraft`（实例名默认 `mc`，会话键 `mc:gm:<世界>`）
 - 本地桥：`http://127.0.0.1:18765`（可改）
 - 语音：**一律使用「模型配置」里的全局默认 TTS / STT**，本插件不单独选模型
@@ -152,6 +152,8 @@
 | chat | `max_queue` / `message_ttl` | 100 / 600 | 游戏没开时排队上限与过期秒数 |
 | voice | `tts_enabled` / `tts_play_local` | true / true | 文字回复是否同时朗读 / 是否本机播放 |
 | voice | `tts_max_chars` / `tts_volume` | 120 / 100 | 单次朗读上限、音量 |
+| voice | `tts_strip_actions` | true | 朗读时跳过括号里的动作/神态 |
+| voice | `tts_merge_window` | 1.5 | 合并朗读窗口（秒），0=每条单独读 |
 | voice | `stt_enabled` / `stt_max_seconds` | true / 30 | 语音输入开关、单次录音上限 |
 | sources | `log_watch_enabled` / `log_paths` | false / `%APPDATA%\.minecraft\logs\latest.log` | 日志兜底 |
 | auto | `auto_chat_enabled` | true | 定时主动说话开关 |
@@ -231,6 +233,13 @@
 `src/common/kiramc`（HTTP/配置/WAV）不用改。
 
 ## 变更记录
+
+### 1.5.1
+- 修复：一条回复被拆成多条消息时，TTS 会连播好几段音频。新增 `tts_merge_window`（默认 1.5 秒），
+  窗口内的连续片段合并成一次朗读。
+- 修复：朗读会把 `（…）`、`(…)`、`【…】`、`[…]`、`*…*` 里的动作/神态念出来。新增 `tts_strip_actions`
+  （默认开）：只念真正说出口的话，游戏聊天栏仍然保留动作描写。
+- 播放改为“上一段放完再放下一条”，避免叠音或互相截断。
 
 ### 1.5.0
 - 新增 `mc_run_command` 工具：她可以代你执行原版指令，走数据包不占用聊天输入框。

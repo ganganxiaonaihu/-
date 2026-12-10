@@ -67,6 +67,8 @@ class KiraMcPlugin(BasePlugin):
         self._data_dir: Path | None = None
         self._speech_queue: asyncio.Queue | None = None
         self._speech_task: asyncio.Task | None = None
+        self._speech_buffer: voice.SpeechBuffer | None = None
+        self._speech_flush_task: asyncio.Task | None = None
         self._audio_files: deque = deque(maxlen=8)
         self._auto_task: asyncio.Task | None = None
         self._cmd_times: deque = deque(maxlen=32)
@@ -193,6 +195,17 @@ class KiraMcPlugin(BasePlugin):
                 pass
             except Exception:  # noqa: BLE001
                 logger.debug("%s 停止主动说话任务失败", _TAG, exc_info=True)
+
+        flush, self._speech_flush_task = self._speech_flush_task, None
+        if flush is not None:
+            flush.cancel()
+            try:
+                await flush
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 停止语音合并任务失败", _TAG, exc_info=True)
+        self._speech_buffer = None
 
         task, self._speech_task = self._speech_task, None
         if task is not None:
@@ -735,8 +748,7 @@ class KiraMcPlugin(BasePlugin):
         self._last_reply_ts = time.time()
         for segment in self._split_chat(text):
             self._state.enqueue(segment, style="kira")
-        if self._cfg_bool("tts_enabled", True):
-            self._enqueue_speech(text)
+        self._note_speech(text)
 
     @staticmethod
     def _chain_text(chain) -> str:
@@ -773,19 +785,70 @@ class KiraMcPlugin(BasePlugin):
         return segments[:8]
 
     # ------------------------------------------------------------------ TTS
+    def _speech_buffer_for_config(self) -> "voice.SpeechBuffer":
+        window = max(0.0, self._cfg_float("tts_merge_window", 1.5))
+        max_chars = max(20, self._cfg_int("tts_max_chars", 120))
+        buffer = self._speech_buffer
+        if buffer is None or buffer.window != window or buffer.max_chars != max_chars:
+            leftover = buffer.take() if buffer is not None else ""
+            buffer = voice.SpeechBuffer(window=window, max_chars=max_chars)
+            if leftover:
+                buffer.add(leftover)
+            self._speech_buffer = buffer
+        return buffer
+
     def _enqueue_speech(self, text: str) -> None:
+        """立即朗读一段（不经合并）。"""
         queue = self._speech_queue
         if queue is None:
-            return
-        cleaned = voice.clean_for_speech(text, self._cfg_int("tts_max_chars", 120))
-        if not cleaned:
             return
         try:
             while queue.qsize() >= 2:
                 queue.get_nowait()
-            queue.put_nowait(cleaned)
+            queue.put_nowait(text)
         except Exception:  # noqa: BLE001
             logger.debug("%s 语音入队失败", _TAG, exc_info=True)
+
+    def _note_speech(self, text: str) -> None:
+        """记录一段要朗读的话。
+
+        一条回复常被拆成多条消息：这里做防抖合并（tts_merge_window 秒内的连续
+        片段并成一次朗读），避免一条回复连播好几段音频。
+        """
+        if not self._cfg_bool("tts_enabled", True) or self._speech_queue is None:
+            return
+        cleaned = voice.clean_for_speech(
+            text,
+            self._cfg_int("tts_max_chars", 120),
+            strip_actions=self._cfg_bool("tts_strip_actions", True),
+        )
+        if not cleaned:
+            return
+        window = max(0.0, self._cfg_float("tts_merge_window", 1.5))
+        if window <= 0:
+            self._enqueue_speech(cleaned)
+            return
+        buffer = self._speech_buffer_for_config()
+        if not buffer.add(cleaned):
+            return
+        task = self._speech_flush_task
+        if task is not None and not task.done():
+            task.cancel()
+        self._speech_flush_task = asyncio.create_task(
+            self._flush_speech_later(window), name="kira_mc_speech_flush"
+        )
+
+    async def _flush_speech_later(self, window: float) -> None:
+        try:
+            await asyncio.sleep(max(0.0, window))
+            buffer = self._speech_buffer
+            text = buffer.take() if buffer is not None else ""
+            if text:
+                self._enqueue_speech(text)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 语音合并失败", _TAG, exc_info=True)
 
     async def _speech_worker(self) -> None:
         queue = self._speech_queue
@@ -827,6 +890,9 @@ class KiraMcPlugin(BasePlugin):
         if path and self._cfg_bool("tts_play_local", True):
             played = voice.play_audio(path, volume=self._cfg_int("tts_volume", 100))
             logger.info("%s 语音播放%s：%s", _TAG, "已开始" if played else "失败", path)
+            if played:
+                # 等这段放完再处理下一条，避免叠音/互相截断
+                await asyncio.to_thread(voice.wait_until_done, 180.0)
 
     def _track_audio(self, path: str) -> None:
         """只留最近 8 个自己播放过的音频，被挤出去的立刻删盘。"""
@@ -932,8 +998,7 @@ class KiraMcPlugin(BasePlugin):
             self._last_reply_ts = time.time()
             for segment in self._split_chat(text):
                 self._state.enqueue(segment, style="kira")
-            if self._cfg_bool("tts_enabled", True):
-                self._enqueue_speech(text)
+            self._note_speech(text)
         except Exception:  # noqa: BLE001
             logger.debug("%s 镜像回复到游戏失败", _TAG, exc_info=True)
 
@@ -986,8 +1051,7 @@ class KiraMcPlugin(BasePlugin):
         segments = self._split_chat(text)
         for segment in segments:
             self._state.enqueue(segment, style="kira")
-        if self._cfg_bool("tts_enabled", True):
-            self._enqueue_speech(text)
+        self._note_speech(text)
         return json.dumps({"ok": True, "queued": len(segments)}, ensure_ascii=False)
 
     # ------------------------------------------------------------------ 定时主动说话
@@ -1227,8 +1291,7 @@ class KiraMcPlugin(BasePlugin):
         segments = self._split_chat(text)
         for segment in segments:
             self._state.enqueue(segment, style="kira")
-        if self._cfg_bool("tts_enabled", True):
-            self._enqueue_speech(text)
+        self._note_speech(text)
         return {"ok": True, "queued": len(segments)}
 
     # ------------------------------------------------------------------ 页面

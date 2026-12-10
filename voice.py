@@ -258,6 +258,11 @@ _PLACEHOLDER_RE = re.compile(r"\[(?:图片|语音|视频|文件|表情|表情包
 _SPACES_RE = re.compile(r"[ \t\u3000]+")
 _BREAKS_RE = re.compile(r"\n{3,}")
 _SENTENCE_RE = re.compile(r"[^。！？!?；;…\n]*[。！？!?；;…]+|[^。！？!?；;…\n]+")
+_ACTION_PAREN_RE = re.compile(r"[（(][^（）()]{0,200}[）)]")
+_ACTION_BRACKET_RE = re.compile(r"【[^【】]{0,200}】")
+_ACTION_SQUARE_RE = re.compile(r"\[[^\[\]]{0,200}\]")
+_ACTION_STAR_RE = re.compile(r"(?<!\*)\*[^*\n]{1,120}\*(?!\*)")
+_DUP_PUNCT_RE = re.compile(r"([，。！？、；：,.!?;:])\1+")
 
 
 def _is_emoji(char: str) -> bool:
@@ -273,12 +278,25 @@ def _is_emoji(char: str) -> bool:
     return unicodedata.category(char) in ("So", "Sk")
 
 
-def clean_for_speech(text: str, max_len: int = 200) -> str:
+def clean_for_speech(text: str, max_len: int = 200, strip_actions: bool = True) -> str:
+    """把一条聊天文本收拾成适合 TTS 的纯文本。
+
+    strip_actions=True 时去掉括号里的动作/神态描写（（…）(…)【…】[…]）与 *…*，
+    这类内容只在游戏聊天栏显示，不该被念出来。
+    """
     if not text:
         return ""
     value = str(text)
     value = _TAG_RE.sub(" ", value)
     value = _PLACEHOLDER_RE.sub(" ", value)
+    if strip_actions:
+        for _ in range(3):  # 处理一层嵌套
+            value = _ACTION_PAREN_RE.sub(" ", value)
+        value = _ACTION_BRACKET_RE.sub(" ", value)
+        value = _ACTION_SQUARE_RE.sub(" ", value)
+        value = _ACTION_STAR_RE.sub(" ", value)
+        value = _DUP_PUNCT_RE.sub(r"\1", value)
+        value = value.strip(" ，,、；;：:")
     value = _URL_RE.sub(" ", value)
     value = "".join(" " if _is_emoji(ch) else ch for ch in value)
     value = _MD_RE.sub("", value)
@@ -319,8 +337,68 @@ def split_sentences(text: str, max_len: int = 60) -> list[str]:
     return [item for item in result if item]
 
 
+def wait_until_done(timeout: float = 180.0) -> None:
+    """等当前 MCI 播放结束（或超时）；没有播放时立刻返回。"""
+    if _winmm is None:
+        return
+    deadline = time.monotonic() + max(1.0, timeout)
+    while time.monotonic() < deadline:
+        with _play_lock:
+            alias = _current.get("alias")
+        if not alias:
+            return
+        time.sleep(0.15)
+
+
+class SpeechBuffer:
+    """把同一条回复拆出的多条消息合并成一次朗读（防抖）。"""
+
+    def __init__(self, window: float = 1.5, max_chars: int = 120):
+        self.window = max(0.0, float(window))
+        self.max_chars = max(20, int(max_chars))
+        self._parts: list[str] = []
+        self._updated = 0.0
+
+    @property
+    def empty(self) -> bool:
+        return not self._parts
+
+    def add(self, text: str) -> bool:
+        value = (text or "").strip()
+        if not value:
+            return False
+        if self._parts and self._parts[-1] == value:
+            return False
+        self._parts.append(value)
+        self._updated = time.monotonic()
+        return True
+
+    def ready(self, now: float | None = None) -> bool:
+        if not self._parts:
+            return False
+        current = time.monotonic() if now is None else now
+        return (current - self._updated) >= self.window
+
+    def take(self) -> str:
+        if not self._parts:
+            return ""
+        text = " ".join(self._parts)
+        self._parts.clear()
+        self._updated = 0.0
+        if len(text) > self.max_chars:
+            cut = text[: self.max_chars]
+            for stop in ("。", "！", "？", "!", "?", "；", ";", "，", ","):
+                index = cut.rfind(stop)
+                if index >= self.max_chars * 0.5:
+                    return cut[: index + 1].strip()
+            return cut.strip()
+        return text
+
+
 __all__ = [
     "clean_for_speech",
+    "SpeechBuffer",
+    "wait_until_done",
     "is_wav",
     "play_audio",
     "save_bytes",

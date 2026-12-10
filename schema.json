@@ -113,6 +113,18 @@
         "type": "info",
         "level": "info",
         "hint": "本插件不选模型：TTS 用 default_tts，STT 用 default_stt，去「模型配置」改。"
+      },
+      "tts_strip_actions": {
+        "name": "朗读时跳过动作描写",
+        "type": "switch",
+        "default": true,
+        "hint": "把（…）(…)【…】[…] 与 *…* 里的动作/神态去掉不念，只念真正说出口的话"
+      },
+      "tts_merge_window": {
+        "name": "合并朗读窗口（秒）",
+        "type": "float",
+        "default": 1.5,
+        "hint": "同一条回复常被拆成多条消息：这个窗口内的片段合并成一次朗读；0=每条单独读"
       }
     }
   },

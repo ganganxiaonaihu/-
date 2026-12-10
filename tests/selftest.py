@@ -200,6 +200,21 @@ async def main() -> int:
 
     assert voice.clean_for_speech("<msg>你好<b>x</b></msg> *笑* 😀 http://a.b") != ""
     assert voice.clean_for_speech("**粗体** [图片] 我在这") == "粗体 我在这", voice.clean_for_speech("**粗体** [图片] 我在这")
+    assert voice.clean_for_speech("（耳朵一竖，尾巴晃了晃）主人好呀！(smile) 我们走吧") == "主人好呀！ 我们走吧", \
+        voice.clean_for_speech("（耳朵一竖，尾巴晃了晃）主人好呀！(smile) 我们走吧")
+    assert voice.clean_for_speech("【旁白】今天天气不错 *摆手* 去挖矿吗？") == "今天天气不错 去挖矿吗？", \
+        voice.clean_for_speech("【旁白】今天天气不错 *摆手* 去挖矿吗？")
+    assert voice.clean_for_speech("（只写了动作）") == "", voice.clean_for_speech("（只写了动作）")
+
+    buf = voice.SpeechBuffer(window=1.0, max_chars=60)
+    assert buf.add("第一段")
+    assert buf.add("第二段")
+    assert not buf.add("第二段")  # 连续重复不重复入队
+    assert not buf.ready(now=buf._updated + 0.2)
+    assert buf.ready(now=buf._updated + 1.2)
+    merged = buf.take()
+    assert merged == "第一段 第二段", merged
+    assert buf.take() == "" and buf.empty
     ok("voice.clean_for_speech 去掉标签/markdown/emoji/链接")
 
     sentences = voice.split_sentences("你好呀。今天天气不错！要去挖矿吗？" + "很长的句子" * 20, max_len=40)
