@@ -1,5 +1,12 @@
 # 小奶狐 · 我的世界连接器（naihu_minecraft）
 
+> 🧩 **需要配套模组才能连游戏！** 本仓库只是 KiraAI 插件（Python 侧）。
+> 请到 **[kiramc-mod 模组仓库](https://github.com/ganganxiaonaihu/kiramc-mod)** 按版本下载：
+> [Forge 1.20.1](https://github.com/ganganxiaonaihu/kiramc-mod/releases/latest) ·
+> [NeoForge 1.21.1](https://github.com/ganganxiaonaihu/kiramc-mod/releases/latest)，
+> 放进游戏实例的 mods/ 目录。本插件包内 mods/ 也自带这两个 jar，可直接复制。
+
+
 > 新手请先看 **[安装教程.md](安装教程.md)**（纯文字、按步骤走）。
 
 把 Minecraft 接进 KiraAI：**聊天框打 `#` + 一句话就能找她，她的回复同时“说话 + 显示文字”**；
