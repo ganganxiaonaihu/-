@@ -3,6 +3,8 @@ package kiramc;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.animal.Cat;
+import net.minecraft.world.entity.animal.Wolf;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.EnderMan;
@@ -121,6 +123,11 @@ public final class WorldWatcher {
             }
             lastLevel = level;
 
+            if (player.getFoodData() != null && player.getFoodData().getFoodLevel() <= 6
+                    && ready("hunger", 600_000L)) {
+                emit("hunger", "你饿了，饱食度只剩 " + player.getFoodData().getFoodLevel(), world);
+            }
+
             ItemStack tool = player.getMainHandItem();
             if (!tool.isEmpty() && tool.isDamageableItem() && tool.getMaxDamage() > 0) {
                 int max = tool.getMaxDamage();
@@ -164,6 +171,19 @@ public final class WorldWatcher {
                 emit("creeper", "有苦力怕贴到脸上了", world);
             }
 
+            AABB itemBox = new AABB(x - 8, y - 4, z - 8, x + 8, y + 4, z + 8);
+            List<ItemEntity> drops = minecraft.level.getEntitiesOfClass(ItemEntity.class, itemBox);
+            if (drops.size() >= 3 && ready("items_near", 300_000L)) {
+                emit("items_near", "地上有好几件掉落物没捡", world);
+            }
+
+            AABB petBox = new AABB(x - 12, y - 6, z - 12, x + 12, y + 6, z + 12);
+            List<Wolf> wolves = minecraft.level.getEntitiesOfClass(Wolf.class, petBox);
+            List<Cat> cats = minecraft.level.getEntitiesOfClass(Cat.class, petBox);
+            if ((!wolves.isEmpty() || !cats.isEmpty()) && ready("pet_near", 600_000L)) {
+                emit("pet_near", "你的小宠物就在旁边", world);
+            }
+
             AABB enderBox = new AABB(x - 16, y - 10, z - 16, x + 16, y + 10, z + 16);
             List<EnderMan> enders = minecraft.level.getEntitiesOfClass(EnderMan.class, enderBox);
             if (!enders.isEmpty() && ready("enderman", 300_000L)) {
@@ -196,6 +216,14 @@ public final class WorldWatcher {
                     Block block = state.getBlock();
                     String name = blockNames.computeIfAbsent(block, b -> b.getName().getString());
                     String lower = name.toLowerCase();
+                    if ((lower.contains("lava") || name.contains("岩浆"))
+                            && ready("lava_near", 180_000L)) {
+                        emit("lava_near", "附近有岩浆，小心别踩进去", world);
+                    }
+                    if ((lower.contains("chest") || name.contains("箱子"))
+                            && ready("chest_near", 900_000L)) {
+                        emit("chest_near", "旁边有个箱子", world);
+                    }
                     if ((lower.contains("spawner") || name.contains("刷怪笼"))
                             && ready("spawner", 1_800_000L)) {
                         emit("spawner", "附近有刷怪笼", world);

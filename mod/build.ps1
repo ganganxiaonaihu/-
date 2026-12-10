@@ -46,7 +46,7 @@ $VersionMap = @{
         Res      = "v1_20_1"
         ExtraCp  = @()
         ModsDir  = ""
-        Artifact = "kiramc-forge-1.20.1-1.6.0.jar"
+        Artifact = "kiramc-forge-1.20.1-1.7.0.jar"
     }
 }
 

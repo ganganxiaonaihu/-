@@ -1109,6 +1109,11 @@ class KiraMcPlugin(BasePlugin):
         "spawner": 1800.0,
         "enderman": 300.0,
         "rain": 900.0,
+        "lava_near": 180.0,
+        "chest_near": 900.0,
+        "items_near": 300.0,
+        "pet_near": 600.0,
+        "hunger": 600.0,
     }
 
     async def _maybe_react_to_event(self, event_type: str, text: str, player: str = "") -> None:
