@@ -81,6 +81,7 @@ class KiraMcPlugin(BasePlugin):
         self._initialized = False
         self._merge_sid = ""
         self._merge_warned = False
+        self._debug_inject_at = 0.0
 
     # ------------------------------------------------------------------ 配置
     def _cfg_get(self, key, default=None):
@@ -1010,6 +1011,9 @@ class KiraMcPlugin(BasePlugin):
                 return
             content = "【Minecraft 现场】" + " ".join(lines) + "（回复会直接显示在游戏聊天栏）"
             system_prompt = getattr(req, "system_prompt", None)
+            if not self._debug_inject_at or time.time() - self._debug_inject_at > 20:
+                self._debug_inject_at = time.time()
+                logger.info("%s 注入游戏上下文（%s）：%s", _TAG, sid, content[:160])
             if isinstance(system_prompt, list):
                 system_prompt.append(Prompt(
                     content=content, name="mc_state", source="system", persist=False,
@@ -1030,14 +1034,18 @@ class KiraMcPlugin(BasePlugin):
                 extra = getattr(message, "extra", None) or {}
                 if not isinstance(extra, dict):
                     continue
-                if extra.get("source") == "kira_mc" or extra.get("merged_from") == "minecraft":
+                if extra.get("source") in ("kira_mc", "kira_mc_auto"):
+                    return True
+                if extra.get("merged_from") in ("minecraft", "minecraft_auto"):
                     return True
         except Exception:  # noqa: BLE001
             pass
         single = getattr(event, "message", None)
         extra = getattr(single, "extra", None) if single is not None else None
         if isinstance(extra, dict):
-            if extra.get("source") == "kira_mc" or extra.get("merged_from") == "minecraft":
+            if extra.get("source") in ("kira_mc", "kira_mc_auto"):
+                return True
+            if extra.get("merged_from") in ("minecraft", "minecraft_auto"):
                 return True
         return False
 
@@ -1153,6 +1161,44 @@ class KiraMcPlugin(BasePlugin):
             except Exception:  # noqa: BLE001
                 logger.debug("%s 主动说话失败", _TAG, exc_info=True)
 
+    async def _publish_auto_notice(self, sid: str, text: str) -> None:
+        """发布主动说话触发事件（带 source=kira_mc_auto 标记，便于镜像回游戏）。"""
+        try:
+            target = await self.ctx.session_mgr.resolve_session(sid)
+        except Exception:  # noqa: BLE001
+            return
+        adapter = self.ctx.adapter_mgr.get_adapter(target.adapter_name)
+        if adapter is None:
+            return
+        cap = None
+        try:
+            cap = adapter.get_capability(IMCapability)
+        except Exception:  # noqa: BLE001
+            cap = None
+        now = int(time.time())
+        event = KiraMessageEvent(
+            supported_elements=["text"],
+            timestamp=now,
+            adapter=adapter.info,
+            message=KiraIMMessage(
+                message_id="mc-auto-" + uuid.uuid4().hex[:10],
+                self_id=self._bot_name(),
+                timestamp=now,
+                bot=User(self._bot_name(), self._bot_name()),
+                sender=User(
+                    target.session_id if target.session_type == "dm" else "system",
+                    "system",
+                ),
+                group=Group(target.session_id) if target.session_type == "gm" else None,
+                chain=MessageChain([Text(text)]),
+                is_notice=True,
+                is_mentioned=True,
+                extra={"source": "kira_mc_auto", "merged_from": "minecraft_auto"},
+            ),
+        )
+        if cap is not None:
+            cap.publish(event)
+
     async def _auto_chat_once(self, interval: int) -> None:
         if not self._cfg_bool("auto_chat_enabled", True):
             return
@@ -1177,7 +1223,7 @@ class KiraMcPlugin(BasePlugin):
 
         prompt = self._cfg_str("auto_chat_prompt", DEFAULT_AUTO_PROMPT) or DEFAULT_AUTO_PROMPT
         try:
-            await self.ctx.publish_notice(sid, MessageChain([Text(prompt)]), is_mentioned=True)
+            await self._publish_auto_notice(sid, prompt)
             self._last_reply_ts = now  # 粗粒度防连发
             logger.info("%s 已触发主动说话（每 %s 秒 ±%s%%）", _TAG, interval,
                         self._cfg_int("auto_chat_jitter_percent", 20))
