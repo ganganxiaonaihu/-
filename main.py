@@ -67,8 +67,8 @@ class KiraMcPlugin(BasePlugin):
         self._data_dir: Path | None = None
         self._speech_queue: asyncio.Queue | None = None
         self._speech_task: asyncio.Task | None = None
-        self._speech_buffer: voice.SpeechBuffer | None = None
-        self._speech_flush_task: asyncio.Task | None = None
+        self._speech_buffers: dict[str, voice.SpeechBuffer] = {}
+        self._speech_flush_tasks: dict[str, asyncio.Task] = {}
         self._audio_files: deque = deque(maxlen=8)
         self._auto_task: asyncio.Task | None = None
         self._cmd_times: deque = deque(maxlen=32)
@@ -196,8 +196,9 @@ class KiraMcPlugin(BasePlugin):
             except Exception:  # noqa: BLE001
                 logger.debug("%s 停止主动说话任务失败", _TAG, exc_info=True)
 
-        flush, self._speech_flush_task = self._speech_flush_task, None
-        if flush is not None:
+        flush_tasks = list(self._speech_flush_tasks.values())
+        self._speech_flush_tasks.clear()
+        for flush in flush_tasks:
             flush.cancel()
             try:
                 await flush
@@ -205,7 +206,7 @@ class KiraMcPlugin(BasePlugin):
                 pass
             except Exception:  # noqa: BLE001
                 logger.debug("%s 停止语音合并任务失败", _TAG, exc_info=True)
-        self._speech_buffer = None
+        self._speech_buffers.clear()
 
         task, self._speech_task = self._speech_task, None
         if task is not None:
@@ -748,7 +749,7 @@ class KiraMcPlugin(BasePlugin):
         self._last_reply_ts = time.time()
         for segment in self._split_chat(text):
             self._state.enqueue(segment, style="kira")
-        self._note_speech(text)
+        self._note_speech(text, sid)
 
     @staticmethod
     def _chain_text(chain) -> str:
@@ -785,22 +786,32 @@ class KiraMcPlugin(BasePlugin):
         return segments[:8]
 
     # ------------------------------------------------------------------ TTS
-    def _speech_buffer_for_config(self) -> "voice.SpeechBuffer":
-        window = max(0.0, self._cfg_float("tts_merge_window", 1.5))
+    def _speech_window(self) -> float:
+        """兜底合并窗口：正常按“一轮结束”冲刷；<=0 表示逐条朗读。"""
+        value = self._cfg_float("tts_merge_window", 6.0)
+        if value <= 0:
+            return 0.0
+        return max(4.0, value)
+
+    def _speech_sid(self) -> str:
+        """没有明确会话时（工具/测试），按合并会话或游戏会话记账。"""
+        return self._merge_sid or f"{self._adapter_name}:gm:{self._world_of('')}"
+
+    def _buffer_for(self, sid: str) -> voice.SpeechBuffer:
         max_chars = max(20, self._cfg_int("tts_max_chars", 120))
-        buffer = self._speech_buffer
-        if buffer is None or buffer.window != window or buffer.max_chars != max_chars:
+        buffer = self._speech_buffers.get(sid)
+        if buffer is None or buffer.max_chars != max_chars:
             leftover = buffer.take() if buffer is not None else ""
-            buffer = voice.SpeechBuffer(window=window, max_chars=max_chars)
+            buffer = voice.SpeechBuffer(window=0.0, max_chars=max_chars)
             if leftover:
                 buffer.add(leftover)
-            self._speech_buffer = buffer
+            self._speech_buffers[sid] = buffer
         return buffer
 
     def _enqueue_speech(self, text: str) -> None:
-        """立即朗读一段（不经合并）。"""
+        """把合并好的整段文本放进播放队列。"""
         queue = self._speech_queue
-        if queue is None:
+        if queue is None or not text:
             return
         try:
             while queue.qsize() >= 2:
@@ -809,11 +820,11 @@ class KiraMcPlugin(BasePlugin):
         except Exception:  # noqa: BLE001
             logger.debug("%s 语音入队失败", _TAG, exc_info=True)
 
-    def _note_speech(self, text: str) -> None:
-        """记录一段要朗读的话。
+    def _note_speech(self, text: str, sid: str | None = None) -> None:
+        """把一段回复记进该会话的朗读缓冲。
 
-        一条回复常被拆成多条消息：这里做防抖合并（tts_merge_window 秒内的连续
-        片段并成一次朗读），避免一条回复连播好几段音频。
+        一条回复常被拆成多条消息（核心每条之间还隔 1.5~3.5 秒），所以不在这里立刻合成：
+        等这一轮结束（ON_FINAL_RESULT）再一次性朗读；兜底窗口到期也会强行冲刷。
         """
         if not self._cfg_bool("tts_enabled", True) or self._speech_queue is None:
             return
@@ -824,31 +835,42 @@ class KiraMcPlugin(BasePlugin):
         )
         if not cleaned:
             return
-        window = max(0.0, self._cfg_float("tts_merge_window", 1.5))
+        window = self._speech_window()
         if window <= 0:
             self._enqueue_speech(cleaned)
             return
-        buffer = self._speech_buffer_for_config()
+        key = str(sid or self._speech_sid())
+        buffer = self._buffer_for(key)
         if not buffer.add(cleaned):
             return
-        task = self._speech_flush_task
+
+        task = self._speech_flush_tasks.get(key)
         if task is not None and not task.done():
             task.cancel()
-        self._speech_flush_task = asyncio.create_task(
-            self._flush_speech_later(window), name="kira_mc_speech_flush"
+        self._speech_flush_tasks[key] = asyncio.create_task(
+            self._flush_speech_later(key), name="kira_mc_speech_flush"
         )
 
-    async def _flush_speech_later(self, window: float) -> None:
+    async def _flush_speech_later(self, sid: str) -> None:
         try:
-            await asyncio.sleep(max(0.0, window))
-            buffer = self._speech_buffer
-            text = buffer.take() if buffer is not None else ""
-            if text:
-                self._enqueue_speech(text)
+            await asyncio.sleep(self._speech_window())
+            self._flush_speech(sid)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            logger.debug("%s 语音合并失败", _TAG, exc_info=True)
+            logger.debug("%s 语音兜底合并失败", _TAG, exc_info=True)
+
+    def _flush_speech(self, sid: str) -> None:
+        buffer = self._speech_buffers.pop(sid, None)
+        if buffer is None:
+            return
+        text = buffer.take()
+        if not text:
+            return
+        task = self._speech_flush_tasks.pop(sid, None)
+        if task is not None and not task.done():
+            task.cancel()
+        self._enqueue_speech(text)
 
     async def _speech_worker(self) -> None:
         queue = self._speech_queue
@@ -998,9 +1020,23 @@ class KiraMcPlugin(BasePlugin):
             self._last_reply_ts = time.time()
             for segment in self._split_chat(text):
                 self._state.enqueue(segment, style="kira")
-            self._note_speech(text)
+            self._note_speech(text, sid)
         except Exception:  # noqa: BLE001
             logger.debug("%s 镜像回复到游戏失败", _TAG, exc_info=True)
+
+    # ------------------------------------------------------------------ 一轮结束：朗读
+    @on.final_result(priority=Priority.LOW)
+    async def flush_speech_on_turn_end(self, event, final_result, *_):
+        """这一轮消息全部发完后，把本轮攒下的文本一次性朗读。"""
+        try:
+            session = getattr(event, "session", None)
+            sid = str(getattr(session, "sid", "") or "")
+            if not sid:
+                return
+            if sid in self._speech_buffers:
+                self._flush_speech(sid)
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 轮末朗读失败", _TAG, exc_info=True)
 
     # ------------------------------------------------------------------ 工具
     @register.tool(
@@ -1051,7 +1087,7 @@ class KiraMcPlugin(BasePlugin):
         segments = self._split_chat(text)
         for segment in segments:
             self._state.enqueue(segment, style="kira")
-        self._note_speech(text)
+        self._note_speech(text, self._speech_sid())
         return json.dumps({"ok": True, "queued": len(segments)}, ensure_ascii=False)
 
     # ------------------------------------------------------------------ 定时主动说话
@@ -1291,7 +1327,7 @@ class KiraMcPlugin(BasePlugin):
         segments = self._split_chat(text)
         for segment in segments:
             self._state.enqueue(segment, style="kira")
-        self._note_speech(text)
+        self._note_speech(text, self._speech_sid())
         return {"ok": True, "queued": len(segments)}
 
     # ------------------------------------------------------------------ 页面
