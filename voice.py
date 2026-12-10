@@ -1,0 +1,331 @@
+"""kira_mc 音频工具：本机播放、WAV 校验、语音文本清洗。
+
+不依赖 KiraAI ``core.*``，也不依赖第三方库。
+播放有三条路：MCI（mp3/wav 通用）→ winsound（wav）→ PowerShell WPF MediaPlayer（mp3）。
+成功与否都会把原因写进日志，方便排查“明明有 mp3 却没声音”。
+"""
+
+from __future__ import annotations
+
+import ctypes
+import io
+import logging
+import os
+import re
+import subprocess
+import threading
+import time
+import unicodedata
+import uuid
+import wave
+
+logger = logging.getLogger("kira_mc.voice")
+_LOG = logger
+
+
+def set_logger(value) -> None:
+    """让插件把 voice 的日志接到自己的 logger（否则这些日志进不了 KiraAI 日志）。"""
+    global _LOG
+    if value is not None:
+        _LOG = value
+
+
+_IS_WINDOWS = os.name == "nt"
+_CREATE_NO_WINDOW = 0x08000000 if _IS_WINDOWS else 0
+
+try:  # 仅 Windows 有 winmm
+    _winmm = ctypes.WinDLL("winmm") if _IS_WINDOWS else None
+except Exception:  # noqa: BLE001
+    _winmm = None
+    logger.warning("kira_mc: 加载 winmm 失败，MCI 播放不可用")
+
+_play_lock = threading.Lock()
+_current: dict = {"alias": None, "path": None, "thread": None}
+
+
+
+# --------------------------------------------------------------------- MCI
+def _mci_send(command: str) -> int:
+    if _winmm is None:
+        return -1
+    try:
+        return int(_winmm.mciSendStringW(command, None, 0, None))
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def _mci_query(command: str) -> str:
+    if _winmm is None:
+        return ""
+    try:
+        buffer = ctypes.create_unicode_buffer(1024)
+        _winmm.mciSendStringW(command, buffer, 1024, None)
+        return buffer.value
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _mci_error(code: int) -> str:
+    if _winmm is None or code == 0:
+        return ""
+    try:
+        buffer = ctypes.create_unicode_buffer(512)
+        _winmm.mciGetErrorStringW(int(code), buffer, 512)
+        return buffer.value
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def stop_audio() -> None:
+    """停止并关闭当前 MCI 播放。幂等，不抛异常。"""
+    with _play_lock:
+        alias = _current.get("alias")
+        _current["alias"] = None
+        _current["path"] = None
+    if alias:
+        try:
+            _mci_send(f"stop {alias}")
+            _mci_send(f"close {alias}")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _start_mci(abs_path: str, alias: str, volume: int) -> tuple[bool, str]:
+    """MCI 打开并播放；返回 (是否成功, 诊断文本)。"""
+    code = _mci_send(f'open "{abs_path}" type mpegvideo alias {alias}')
+    if code != 0:
+        detail = f"open(mpegvideo)={code} {_mci_error(code)}"
+        code = _mci_send(f'open "{abs_path}" alias {alias}')
+        if code != 0:
+            return False, detail + f"; open(plain)={code} {_mci_error(code)}"
+    else:
+        detail = "open(mpegvideo)=ok"
+
+    try:
+        _mci_send(f"setaudio {alias} volume to {max(0, min(100, int(volume))) * 10}")
+    except Exception:  # noqa: BLE001
+        pass
+
+    play_code = _mci_send(f"play {alias}")
+    if play_code != 0:
+        _mci_send(f"close {alias}")
+        return False, detail + f"; play={play_code} {_mci_error(play_code)}"
+
+    def _wait_and_close() -> None:
+        deadline = time.monotonic() + 180.0
+        try:
+            while time.monotonic() < deadline:
+                if _mci_query(f"status {alias} mode").strip().lower() in ("stopped", "not ready", ""):
+                    break
+                time.sleep(0.2)
+        finally:
+            try:
+                _mci_send(f"close {alias}")
+            except Exception:  # noqa: BLE001
+                pass
+            with _play_lock:
+                if _current.get("alias") == alias:
+                    _current["alias"] = None
+                    _current["path"] = None
+
+    thread = threading.Thread(target=_wait_and_close, name="kira-mc-audio", daemon=True)
+    thread.start()
+    with _play_lock:
+        _current["alias"] = alias
+        _current["path"] = abs_path
+        _current["thread"] = thread
+    return True, detail
+
+
+def _play_wav_winsound(abs_path: str) -> tuple[bool, str]:
+    try:
+        import winsound
+
+        winsound.PlaySound(abs_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+        return True, "winsound ok"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"winsound failed: {exc}"
+
+
+def _play_mp3_powershell(abs_path: str) -> tuple[bool, str]:
+    """最后兜底：用 WPF MediaPlayer 放 mp3（独立进程，不阻塞插件）。"""
+    script = (
+        "Add-Type -AssemblyName PresentationCore;"
+        "$p = New-Object System.Windows.Media.MediaPlayer;"
+        "$p.Open([uri]'" + abs_path.replace("'", "''") + "');"
+        "$p.Volume = 1.0;"
+        "$p.Play();"
+        "Start-Sleep -Milliseconds 300;"
+        "$last = -1; $still = 0;"
+        "while ($still -lt 3) {"
+        "  Start-Sleep -Milliseconds 400;"
+        "  $pos = [int]$p.Position.TotalMilliseconds;"
+        "  if ($pos -eq $last) { $still++ } else { $still = 0; $last = $pos }"
+        "}"
+        "$p.Close()"
+    )
+    try:
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+            creationflags=_CREATE_NO_WINDOW,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True, "powershell mediaplayer spawned"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"powershell failed: {exc}"
+
+
+def play_audio(path: str, *, volume: int = 100, timeout: float = 180.0) -> bool:
+    """后台播放一个音频文件（mp3/wav）；立刻返回是否成功开始。"""
+    if not path or not os.path.isfile(path):
+        _LOG.warning("kira_mc: 播放失败，文件不存在: %s", path)
+        return False
+    abs_path = os.path.abspath(path).replace('"', "'")
+
+    if _IS_WINDOWS and _winmm is not None:
+        stop_audio()
+        alias = "kira_tts_" + uuid.uuid4().hex[:10]
+        try:
+            ok, detail = _start_mci(abs_path, alias, volume)
+        except Exception as exc:  # noqa: BLE001
+            ok, detail = False, f"mci exception: {exc}"
+        if ok:
+            return True
+        _LOG.info("kira_mc: MCI 播放未成功（%s），尝试兜底", detail)
+    else:
+        detail = "winmm unavailable"
+
+    lower = abs_path.lower()
+    if lower.endswith(".wav"):
+        ok, why = _play_wav_winsound(abs_path)
+    else:
+        ok, why = _play_mp3_powershell(abs_path)
+    if ok:
+        _LOG.info("kira_mc: 兜底播放已启动（%s）", why)
+    else:
+        _LOG.warning("kira_mc: 本机播放失败（mci: %s；fallback: %s）", detail, why)
+    return ok
+
+
+# --------------------------------------------------------------------- WAV
+def is_wav(data: bytes) -> bool:
+    return (
+        isinstance(data, (bytes, bytearray))
+        and len(data) >= 44
+        and data[:4] == b"RIFF"
+        and data[8:12] == b"WAVE"
+    )
+
+
+def wav_info(data: bytes) -> dict:
+    result = {"ok": False, "channels": 0, "sample_rate": 0, "bits": 0, "seconds": 0.0}
+    if not is_wav(data):
+        return result
+    try:
+        with wave.open(io.BytesIO(bytes(data)), "rb") as handle:
+            channels = handle.getnchannels()
+            rate = handle.getframerate()
+            width = handle.getsampwidth()
+            frames = handle.getnframes()
+    except Exception:  # noqa: BLE001
+        return result
+    result.update({
+        "ok": channels > 0 and rate > 0 and width > 0,
+        "channels": int(channels),
+        "sample_rate": int(rate),
+        "bits": int(width) * 8,
+        "seconds": round(frames / float(rate), 3) if rate else 0.0,
+    })
+    return result
+
+
+def save_bytes(path: str, data: bytes) -> str:
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(abs_path, "wb") as handle:
+        handle.write(data)
+    return abs_path
+
+
+# --------------------------------------------------------------------- 文本
+_TAG_RE = re.compile(r"</?[a-zA-Z][\w:-]*(?:\s[^<>]{0,120})?/?>")
+_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+_MD_RE = re.compile(r"[*_`#>~|]+")
+_PLACEHOLDER_RE = re.compile(r"\[(?:图片|语音|视频|文件|表情|表情包|image|voice|video|file|sticker)\]", re.IGNORECASE)
+_SPACES_RE = re.compile(r"[ \t\u3000]+")
+_BREAKS_RE = re.compile(r"\n{3,}")
+_SENTENCE_RE = re.compile(r"[^。！？!?；;…\n]*[。！？!?；;…]+|[^。！？!?；;…\n]+")
+
+
+def _is_emoji(char: str) -> bool:
+    code = ord(char)
+    if 0x1F000 <= code <= 0x1FAFF:
+        return True
+    if 0x2600 <= code <= 0x27BF:
+        return True
+    if 0xFE00 <= code <= 0xFE0F:
+        return True
+    if code == 0x200D:
+        return True
+    return unicodedata.category(char) in ("So", "Sk")
+
+
+def clean_for_speech(text: str, max_len: int = 200) -> str:
+    if not text:
+        return ""
+    value = str(text)
+    value = _TAG_RE.sub(" ", value)
+    value = _PLACEHOLDER_RE.sub(" ", value)
+    value = _URL_RE.sub(" ", value)
+    value = "".join(" " if _is_emoji(ch) else ch for ch in value)
+    value = _MD_RE.sub("", value)
+    value = value.replace("&nbsp;", " ").replace("&amp;", "&")
+    value = _SPACES_RE.sub(" ", value)
+    value = re.sub(r" *\n *", "\n", value)
+    value = _BREAKS_RE.sub("\n\n", value).strip()
+    if not value:
+        return ""
+    if len(value) > max_len:
+        cut = value[:max_len]
+        for stop in ("。", "！", "？", "!", "?", "；", ";", "，", ","):
+            index = cut.rfind(stop)
+            if index >= max_len * 0.5:
+                return cut[: index + 1].strip()
+        return cut.strip()
+    return value
+
+
+def split_sentences(text: str, max_len: int = 60) -> list[str]:
+    if not text:
+        return []
+    value = str(text).strip()
+    if not value:
+        return []
+    pieces = [m.group(0).strip() for m in _SENTENCE_RE.finditer(value)]
+    result: list[str] = []
+    for piece in pieces:
+        if not piece:
+            continue
+        if len(piece) <= max_len:
+            result.append(piece)
+            continue
+        start = 0
+        while start < len(piece):
+            result.append(piece[start: start + max_len].strip())
+            start += max_len
+    return [item for item in result if item]
+
+
+__all__ = [
+    "clean_for_speech",
+    "is_wav",
+    "play_audio",
+    "save_bytes",
+    "set_logger",
+    "split_sentences",
+    "stop_audio",
+    "wav_info",
+]

@@ -1,0 +1,35 @@
+{
+  "player_name": {
+    "name": "主人游戏 ID",
+    "type": "string",
+    "default": "Steve",
+    "hint": "你在游戏里的角色名，用于会话显示与权限名单",
+    "locales": {
+      "en": {
+        "name": "Owner in-game name"
+      }
+    }
+  },
+  "nickname": {
+    "name": "主人昵称",
+    "type": "string",
+    "default": "主人",
+    "hint": "她在会话里称呼你的名字",
+    "locales": {
+      "en": {
+        "name": "Owner nickname"
+      }
+    }
+  },
+  "bot_name": {
+    "name": "机器人昵称",
+    "type": "string",
+    "default": "Kira",
+    "hint": "游戏里显示的名字前缀，也是她自称的名字",
+    "locales": {
+      "en": {
+        "name": "Bot nickname"
+      }
+    }
+  }
+}

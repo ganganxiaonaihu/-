@@ -1,0 +1,28 @@
+{
+  "plugin_id": "kira_mc",
+  "display_name": "我的世界 · KiraAI 连接器",
+  "version": "1.4.0",
+  "author": "kira_mc",
+  "description": "把 Minecraft 接进 KiraAI：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版指令（走数据包，不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。",
+  "repo": "https://github.com/ganganxiaonaihu/-",
+  "tags": [
+    "minecraft",
+    "mc",
+    "game",
+    "chat",
+    "tts",
+    "stt",
+    "command"
+  ],
+  "locales": {
+    "zh": {
+      "display_name": "我的世界 · KiraAI 连接器",
+      "description": "把 Minecraft 接进 KiraAI：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版指令（走数据包，不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。"
+    },
+    "en": {
+      "display_name": "Minecraft Bridge",
+      "description": "Type # plus your message in the Minecraft chat box to reach her; replies are shown in the chat HUD and spoken with the default TTS; hold V to talk; log watching works without the mod."
+    }
+  },
+  "icon": "icon.png"
+}

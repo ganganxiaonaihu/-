@@ -1,0 +1,346 @@
+{
+  "section_quick": {
+    "name": "快速上手",
+    "type": "section",
+    "hint": "三步就能用，其余全用默认值",
+    "fields": {
+      "tip_steps": {
+        "name": "怎么开始",
+        "type": "info",
+        "level": "info",
+        "hint": "① 启用本插件（会自动创建 mc 会话、并进你平时的统一会话）；② 把插件目录 mods/ 里的 kiramc 模组复制到游戏 mods 目录（聊天栏显示 + 指令执行 + 按住 V 说话）；③ 进游戏即可，聊天框打 # + 话找她。不想装模组也能用「日志兜底」听你说话（语音回复）。"
+      },
+      "tip_setup": {
+        "name": "一键推荐配置",
+        "type": "info",
+        "level": "info",
+        "hint": "不想逐项调：到「我的世界」页面点『一键推荐配置』，或调用 POST /api/plugin/kira_mc/setup，它会打开语音/合并会话/主动说话/日志兜底，并自动探测日志路径。"
+      }
+    }
+  },
+  "section_basic": {
+    "name": "连接",
+    "type": "section",
+    "hint": "她和游戏之间的本地桥（一般不用改）",
+    "fields": {
+      "enabled": {
+        "name": "启用插件",
+        "type": "switch",
+        "default": true,
+        "hint": "关闭后不再监听游戏、也不再回应"
+      },
+      "host": {
+        "name": "监听地址",
+        "type": "string",
+        "default": "127.0.0.1",
+        "hint": "只在本机玩就保持 127.0.0.1"
+      },
+      "port": {
+        "name": "监听端口",
+        "type": "integer",
+        "default": 18765,
+        "hint": "改端口后要把模组 config/kiramc.json 的 port 一起改"
+      },
+      "token": {
+        "name": "访问令牌",
+        "type": "sensitive",
+        "default": "",
+        "hint": "留空=只允许本机；要让别的机器连进来再设，模组侧填一样值"
+      },
+      "allow_players": {
+        "name": "允许的玩家",
+        "type": "list",
+        "default": [],
+        "hint": "留空=所有人；填了就只认列表里的游戏 ID"
+      },
+      "adapter_name": {
+        "name": "适配器实例名",
+        "type": "string",
+        "default": "mc",
+        "hint": "会话键前缀，一般不用改"
+      },
+      "auto_create_adapter": {
+        "name": "自动创建适配器",
+        "type": "switch",
+        "default": true,
+        "hint": "首次启用自动建 mc 实例"
+      }
+    }
+  },
+  "section_voice": {
+    "name": "语音",
+    "type": "section",
+    "hint": "使用「模型配置」里的全局默认 TTS / STT",
+    "fields": {
+      "tts_enabled": {
+        "name": "朗读她的回复",
+        "type": "switch",
+        "default": true,
+        "hint": "文字回复的同时用全局默认 TTS 念出来"
+      },
+      "tts_play_local": {
+        "name": "在本机播放",
+        "type": "switch",
+        "default": true,
+        "hint": "关掉只合成不播放"
+      },
+      "tts_max_chars": {
+        "name": "单次朗读上限",
+        "type": "integer",
+        "default": 120,
+        "hint": "太长只念前面一部分"
+      },
+      "tts_volume": {
+        "name": "音量",
+        "type": "integer",
+        "default": 100,
+        "hint": "0-100"
+      },
+      "stt_enabled": {
+        "name": "语音输入",
+        "type": "switch",
+        "default": true,
+        "hint": "接收模组按住 V 上传的录音"
+      },
+      "stt_max_seconds": {
+        "name": "单次录音上限（秒）",
+        "type": "integer",
+        "default": 30,
+        "hint": "超过直接拒绝"
+      },
+      "tip_global_model": {
+        "name": "用哪个模型",
+        "type": "info",
+        "level": "info",
+        "hint": "本插件不选模型：TTS 用 default_tts，STT 用 default_stt，去「模型配置」改。"
+      }
+    }
+  },
+  "section_command": {
+    "name": "指令",
+    "type": "section",
+    "hint": "让她代替你执行原版指令（走数据包，不占用聊天输入框）",
+    "fields": {
+      "command_enabled": {
+        "name": "允许她执行指令",
+        "type": "switch",
+        "default": true,
+        "hint": "关掉后工具直接拒绝"
+      },
+      "command_mode": {
+        "name": "模式",
+        "type": "string",
+        "options": [
+          "allowlist",
+          "all",
+          "off"
+        ],
+        "default": "allowlist",
+        "hint": "allowlist=只跑白名单；all=除黑名单外都行；off=完全关闭"
+      },
+      "command_allowlist": {
+        "name": "白名单",
+        "type": "list",
+        "default": [
+          "give",
+          "tp",
+          "time",
+          "weather",
+          "gamemode",
+          "effect",
+          "clear",
+          "enchant",
+          "xp",
+          "spawnpoint",
+          "summon",
+          "say",
+          "tell",
+          "me",
+          "title",
+          "subtitle",
+          "actionbar",
+          "playsound",
+          "particle",
+          "setworldspawn"
+        ],
+        "hint": "写指令名即可（不带 /），例如 give、time、tp"
+      },
+      "command_denylist": {
+        "name": "黑名单（永远禁止）",
+        "type": "list",
+        "default": [
+          "op",
+          "deop",
+          "ban",
+          "ban-ip",
+          "pardon",
+          "whitelist",
+          "kick",
+          "stop",
+          "reload",
+          "save-all",
+          "save-off",
+          "save-on",
+          "debug"
+        ],
+        "hint": "哪怕模式是 all 也不允许，例如 op、ban、stop"
+      },
+      "command_max_per_minute": {
+        "name": "每分钟上限",
+        "type": "integer",
+        "default": 6,
+        "hint": "防她连发指令"
+      },
+      "tip_command": {
+        "name": "安全提醒",
+        "type": "info",
+        "level": "warning",
+        "hint": "指令以你的身份执行：作弊没开/没有权限时会失败。默认只放行 give/time/tp/effect 等常用安全指令，op/ban/stop 等永久禁止；执行记录会打在本机日志和聊天栏。"
+      }
+    }
+  },
+  "section_session": {
+    "name": "会话与记忆",
+    "type": "section",
+    "hint": "游戏对话并进平时会话，还是单开一条",
+    "collapsed": true,
+    "fields": {
+      "session_mode": {
+        "name": "会话模式",
+        "type": "string",
+        "options": [
+          "merge",
+          "own"
+        ],
+        "default": "merge",
+        "hint": "merge=同一份记忆；own=独立 mc:gm:<世界>"
+      },
+      "merge_into": {
+        "name": "并入哪个会话",
+        "type": "string",
+        "default": "",
+        "hint": "留空自动选最近活跃私聊；也可以写 SID"
+      },
+      "mirror_reply_to_game": {
+        "name": "她的话回传游戏",
+        "type": "switch",
+        "default": true,
+        "hint": "仅在你游戏在线时"
+      },
+      "mirror_window_seconds": {
+        "name": "在线判定窗口（秒）",
+        "type": "integer",
+        "default": 120,
+        "hint": "多久内有游戏动静算在线"
+      }
+    }
+  },
+  "section_auto": {
+    "name": "主动说话",
+    "type": "section",
+    "hint": "隔一会儿自己找你（按秒可调）",
+    "collapsed": true,
+    "fields": {
+      "auto_chat_enabled": {
+        "name": "开启",
+        "type": "switch",
+        "default": true,
+        "hint": "关掉就只在你说话时回"
+      },
+      "auto_chat_interval_seconds": {
+        "name": "间隔（秒）",
+        "type": "integer",
+        "default": 300,
+        "hint": "5=5秒、60=1分钟、300=5分钟；太小很费 token"
+      },
+      "auto_chat_jitter_percent": {
+        "name": "随机抖动（%）",
+        "type": "integer",
+        "default": 20,
+        "hint": "0=严格按间隔"
+      },
+      "auto_chat_only_in_game": {
+        "name": "只在游戏里",
+        "type": "switch",
+        "default": true,
+        "hint": "关掉后不在游戏里也定时找你"
+      },
+      "auto_chat_prompt": {
+        "name": "触发提示词",
+        "type": "textarea",
+        "default": "（你在陪主人玩 Minecraft。现在可以主动跟他说一句话：结合你们刚才聊的、以及他当前在游戏里的状态，用你自己的语气，一两句就好。不要提起这条提示，也不要写旁白解释。）",
+        "hint": "别写太长，会占上下文"
+      }
+    }
+  },
+  "section_chat": {
+    "name": "聊天",
+    "type": "section",
+    "hint": "哪些消息交给她、回复怎么切段",
+    "collapsed": true,
+    "fields": {
+      "respond_to_all": {
+        "name": "回应所有聊天",
+        "type": "switch",
+        "default": true,
+        "hint": "关掉后只有 # / /kira 或提到名字才回"
+      },
+      "relay_system": {
+        "name": "上报系统消息",
+        "type": "switch",
+        "default": false,
+        "hint": "死亡/进出世界等也告诉她"
+      },
+      "max_chat_chars": {
+        "name": "单条消息最大长度",
+        "type": "integer",
+        "default": 180,
+        "hint": "超长自动分段"
+      },
+      "max_queue": {
+        "name": "出站队列上限",
+        "type": "integer",
+        "default": 100,
+        "hint": "游戏没开时她的话先排队"
+      },
+      "message_ttl": {
+        "name": "消息保留秒数",
+        "type": "integer",
+        "default": 600,
+        "hint": "排队太久的就不发了"
+      },
+      "recent_chat_lines": {
+        "name": "上下文聊天行数",
+        "type": "integer",
+        "default": 6,
+        "hint": "注入提示词的最近聊天条数"
+      }
+    }
+  },
+  "section_sources": {
+    "name": "日志兜底",
+    "type": "section",
+    "hint": "不装模组也能听见游戏（任意 MC 版本）",
+    "collapsed": true,
+    "fields": {
+      "log_watch_enabled": {
+        "name": "监听游戏日志",
+        "type": "switch",
+        "default": true,
+        "hint": "从 logs/latest.log 读聊天与死亡提示"
+      },
+      "log_paths": {
+        "name": "日志路径",
+        "type": "list",
+        "default": [],
+        "hint": "留空=自动探测 %APPDATA%\\.minecraft 等常见目录；也可写通配符"
+      },
+      "log_poll_interval": {
+        "name": "轮询间隔（秒）",
+        "type": "float",
+        "default": 1.0,
+        "hint": "越小越及时"
+      }
+    }
+  }
+}

@@ -1,0 +1,1244 @@
+"""kira_mc —— 把 Minecraft 接进 KiraAI。
+
+三条通道：
+1. Forge 模组（任意版本各自编译）→ 本机 HTTP 桥：聊天上行、她的话下行显示在聊天栏、
+   按住 V 录音上行做语音识别；
+2. 日志兜底（``logwatch``）：不装模组也能从 ``logs/latest.log`` 里听见聊天与死亡提示，
+   适合任何 MC 版本、任何启动器；
+3. 语音：朗读一律使用「模型配置」里的**全局默认** TTS，识别使用全局默认 STT。
+
+她与游戏之间的会话由本插件自动创建的 ``minecraft`` 适配器实例（默认名 ``mc``）承载，
+会话键是 ``mc:gm:<世界>``，所以人格、记忆、工具全部照常生效。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import tempfile
+import time
+import uuid
+from collections import deque
+from pathlib import Path
+
+from core.adapter.capabilities import IMCapability
+from core.chat.message_elements import Record, Text
+from core.chat.message_utils import KiraIMMessage, KiraMessageEvent, MessageChain
+from core.chat.session import Group, User
+from core.plugin import BasePlugin, Priority, logger, on, register
+from core.plugin.pages import PageMenu, PluginPage
+from core.prompt_manager import Prompt
+from core.utils.common_utils import speech_to_text, text_to_speech
+
+from starlette.requests import Request
+
+try:  # 正常加载：plugins.kira_mc.main（包内相对导入）
+    from . import bridge, logwatch, voice
+except ImportError:  # 单文件方式加载（自测/热重载工具）
+    import bridge  # type: ignore
+    import logwatch  # type: ignore
+    import voice  # type: ignore
+
+PLUGIN_ID = "kira_mc"
+ADAPTER_PLATFORM = "minecraft"
+DEFAULT_ADAPTER_NAME = "mc"
+
+DEFAULT_AUTO_PROMPT = (
+    "（你在陪主人玩 Minecraft。现在可以主动跟他说一句话：结合你们刚才聊的、"
+    "以及他当前在游戏里的状态，用你自己的语气，一两句就好。"
+    "不要提起这条提示，也不要写旁白解释。）"
+)
+SECTIONS = ("section_basic", "section_chat", "section_voice", "section_sources", "section_session", "section_auto", "section_command", "section_quick")
+
+_TAG = "[kira-mc]"
+
+
+class KiraMcPlugin(BasePlugin):
+    """Minecraft ↔ KiraAI 桥。"""
+
+    def __init__(self, ctx, cfg):
+        super().__init__(ctx, cfg)
+        self._state: bridge.BridgeState | None = None
+        self._server: bridge.BridgeServer | None = None
+        self._watcher: logwatch.ChatLogWatcher | None = None
+        self._adapter_inst = None
+        self._data_dir: Path | None = None
+        self._speech_queue: asyncio.Queue | None = None
+        self._speech_task: asyncio.Task | None = None
+        self._audio_files: deque = deque(maxlen=8)
+        self._auto_task: asyncio.Task | None = None
+        self._cmd_times: deque = deque(maxlen=32)
+        self._log_paths: list[str] = []
+        self._last_reply_ts = 0.0
+        self._last_user_ts = 0.0
+        self._tts_ok: bool | None = None
+        self._stt_ok: bool | None = None
+        self._started_at = 0.0
+        self._initialized = False
+        self._merge_sid = ""
+        self._merge_warned = False
+
+    # ------------------------------------------------------------------ 配置
+    def _cfg_get(self, key, default=None):
+        cfg = self.plugin_cfg if isinstance(self.plugin_cfg, dict) else {}
+        for section in SECTIONS:
+            block = cfg.get(section)
+            if isinstance(block, dict) and block.get(key) is not None:
+                return block[key]
+        if cfg.get(key) is not None:
+            return cfg[key]
+        return default
+
+    def _cfg_str(self, key, default=""):
+        value = self._cfg_get(key, default)
+        return value if isinstance(value, str) else str(value)
+
+    def _cfg_int(self, key, default=0):
+        try:
+            return int(self._cfg_get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    def _cfg_float(self, key, default=0.0):
+        try:
+            return float(self._cfg_get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    def _cfg_bool(self, key, default=False):
+        value = self._cfg_get(key, default)
+        if isinstance(value, str):
+            return value.strip().lower() in ("1", "true", "yes", "on")
+        return bool(value)
+
+    def _cfg_list(self, key, default=None):
+        value = self._cfg_get(key, None)
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str) and value.strip():
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return list(default or [])
+
+    @property
+    def _adapter_name(self) -> str:
+        return self._cfg_str("adapter_name", DEFAULT_ADAPTER_NAME) or DEFAULT_ADAPTER_NAME
+
+    def _player_name(self) -> str:
+        config = getattr(self._adapter_inst, "config", None) or {}
+        name = str(config.get("player_name") or "").strip()
+        return name or "Steve"
+
+    def _bot_name(self) -> str:
+        config = getattr(self._adapter_inst, "config", None) or {}
+        name = str(config.get("bot_name") or "").strip()
+        return name or "Kira"
+
+    # ------------------------------------------------------------------ 生命周期
+    async def initialize(self):
+        self._initialized = True
+        try:
+            voice.set_logger(logger)
+        except Exception:  # noqa: BLE001
+            pass
+        self._started_at = time.time()
+        self._data_dir = self._plugin_data_dir()
+
+        if not self._cfg_bool("enabled", True):
+            logger.info("%s 插件已在配置中停用，跳过启动", _TAG)
+            return
+
+        max_queue = max(10, self._cfg_int("max_queue", 100))
+        ttl = max(10, self._cfg_int("message_ttl", 600))
+        self._state = bridge.BridgeState(max_queue=max_queue, message_ttl=ttl)
+
+        await self._start_bridge()
+        await self._ensure_adapter()
+        await self._resolve_session_mode()
+        self._probe_models()
+
+        self._speech_queue = asyncio.Queue()
+        self._speech_task = asyncio.create_task(self._speech_worker(), name="kira_mc_speech")
+        self._auto_task = asyncio.create_task(self._auto_chat_loop(), name="kira_mc_auto")
+
+        await self._start_logwatch()
+
+        logger.info(
+            "%s 已启动：bridge=http://%s:%s，adapter=%s，tts=%s，stt=%s，日志监听=%s",
+            _TAG,
+            self._cfg_str("host", bridge.DEFAULT_HOST),
+            self._server.port if self._server else self._cfg_int("port", bridge.DEFAULT_PORT),
+            self._adapter_name,
+            "on" if self._tts_ok else ("off" if self._tts_ok is False else "unknown"),
+            "on" if self._stt_ok else ("off" if self._stt_ok is False else "unknown"),
+            "on" if (self._watcher and self._watcher.running) else "off",
+        )
+
+    async def terminate(self):
+        self._initialized = False
+        watcher, self._watcher = self._watcher, None
+        if watcher is not None:
+            try:
+                await watcher.stop()
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 停止日志监听失败", _TAG, exc_info=True)
+
+        auto, self._auto_task = self._auto_task, None
+        if auto is not None:
+            auto.cancel()
+            try:
+                await auto
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 停止主动说话任务失败", _TAG, exc_info=True)
+
+        task, self._speech_task = self._speech_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 停止语音任务失败", _TAG, exc_info=True)
+        self._speech_queue = None
+        try:
+            voice.stop_audio()
+        except Exception:  # noqa: BLE001
+            pass
+
+        server, self._server = self._server, None
+        if server is not None:
+            try:
+                await server.stop()
+            except Exception:  # noqa: BLE001
+                logger.warning("%s 停止 bridge 失败", _TAG, exc_info=True)
+
+        try:
+            cap = self._capability()
+            if cap is not None:
+                cap.reply_sink = None
+        except Exception:  # noqa: BLE001
+            pass
+        self._adapter_inst = None
+        logger.info("%s 已卸载", _TAG)
+
+    def _save_plugin_config(self, config: dict) -> bool:
+        """把配置写回 data/config/plugins/kira_mc.json（插件自己维护默认值）。"""
+        try:
+            data_dir = Path(self._data_dir).parents[1] if self._data_dir else None
+            if data_dir is None:
+                return False
+            target = data_dir / "config" / "plugins" / f"{PLUGIN_ID}.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("w", encoding="utf-8") as fh:
+                json.dump(config, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            return True
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 保存插件配置失败", _TAG, exc_info=True)
+            return False
+
+    def _plugin_data_dir(self) -> Path:
+        try:
+            path = self.ctx.get_plugin_data_dir()
+            if path:
+                directory = Path(path)
+                directory.mkdir(parents=True, exist_ok=True)
+                return directory
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 获取插件数据目录失败", _TAG, exc_info=True)
+        fallback = Path(tempfile.gettempdir()) / PLUGIN_ID
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+    # ------------------------------------------------------------------ bridge
+    async def _start_bridge(self):
+        host = self._cfg_str("host", bridge.DEFAULT_HOST) or bridge.DEFAULT_HOST
+        port = self._cfg_int("port", bridge.DEFAULT_PORT)
+        token = self._cfg_str("token", "")
+        server = bridge.BridgeServer(
+            self._state,
+            host=host,
+            port=port,
+            token=token,
+            on_chat=self._on_chat,
+            on_voice=self._on_voice,
+            on_state=self._on_state,
+            wav_check=voice.is_wav,
+            wav_info=voice.wav_info,
+            logger=logger,
+        )
+        try:
+            await server.start()
+            self._server = server
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "%s bridge 启动失败（%s:%s）：%s；端口可能被占用，可在插件配置里换一个",
+                _TAG, host, port, exc,
+            )
+            self._server = None
+
+    # ------------------------------------------------------------------ 适配器
+    async def _ensure_adapter(self):
+        try:
+            await self.ctx.register_adapter("adapter")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s 注册适配器平台失败（可能已注册）：%s", _TAG, exc)
+
+        adapter = await self._wait_adapter()
+        if adapter is None and self._cfg_bool("auto_create_adapter", True):
+            try:
+                logger.info("%s 尝试自动创建会话适配器 %s", _TAG, self._adapter_name)
+                await self.ctx.adapter_mgr.create_adapter(
+                    name=self._adapter_name,
+                    platform=ADAPTER_PLATFORM,
+                    status="active",
+                    description="我的世界（kira_mc）",
+                    config={
+                        "player_name": "Steve",
+                        "nickname": "主人",
+                        "bot_name": "Kira",
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error("%s 自动创建会话适配器失败：%s", _TAG, exc)
+            adapter = await self._wait_adapter()
+
+        if adapter is None:
+            logger.warning(
+                "%s 没有可用的 Minecraft 会话适配器（可在 WebUI「适配器」里手动创建一个 platform=minecraft、name=%s 的实例）",
+                _TAG, self._adapter_name,
+            )
+            return
+
+        self._adapter_inst = adapter
+        try:
+            cap = adapter.get_capability(IMCapability)
+            cap.reply_sink = self._on_reply
+            logger.info("%s 会话适配器已就绪：%s", _TAG, adapter.info.name)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("%s 取不到 IM 能力：%s", _TAG, exc)
+
+    async def _wait_adapter(self, timeout: float = 10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                adapter = self.ctx.adapter_mgr.get_adapter(self._adapter_name)
+            except Exception:  # noqa: BLE001
+                adapter = None
+            if adapter is not None:
+                return adapter
+            await asyncio.sleep(0.1)
+        return None
+
+    def _capability(self):
+        adapter = self._adapter_inst
+        if adapter is None:
+            return None
+        try:
+            return adapter.get_capability(IMCapability)
+        except Exception:  # noqa: BLE001
+            return None
+
+    # ------------------------------------------------------------------ 会话模式
+    def _session_mode(self) -> str:
+        mode = self._cfg_str("session_mode", "merge").strip().lower()
+        return mode if mode in ("merge", "own") else "merge"
+
+    async def _resolve_session_mode(self) -> None:
+        self._merge_sid = ""
+        if self._session_mode() != "merge":
+            logger.info("%s 会话模式：独立（%s:gm:<世界>）", _TAG, self._adapter_name)
+            return
+        target = self._cfg_str("merge_into", "").strip()
+        if not target:
+            target = await self._discover_merge_target()
+        if not target:
+            logger.warning("%s 会话合并已开启，但找不到可用的目标会话，回退为独立会话", _TAG)
+            return
+        adapter_name = target.split(":", 1)[0]
+        try:
+            adapter = self.ctx.adapter_mgr.get_adapter(adapter_name)
+        except Exception:  # noqa: BLE001
+            adapter = None
+        if adapter is None:
+            logger.warning(
+                "%s 合并目标 %s 的适配器 %s 不在线，回退为独立会话",
+                _TAG, target, adapter_name,
+            )
+            return
+        self._merge_sid = target
+        logger.info("%s 会话合并已开启：游戏消息并入 %s（她的话镜像回游戏聊天栏）", _TAG, target)
+
+    async def _discover_merge_target(self) -> str:
+        """没配置时自动挑最近活跃的私聊会话（排除 mc / gamehub / subagent）。"""
+        try:
+            sessions = await self.ctx.session_mgr.get_sessions(include_content=False, kind="im")
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 枚举会话失败", _TAG, exc_info=True)
+            return ""
+        excluded = {"mc", "gamehub", "subagent"}
+        best_sid = ""
+        best_ts = 0.0
+        for session in sessions or []:
+            try:
+                parts = str(getattr(session, "sid", "")).split(":", 2)
+                if len(parts) != 3:
+                    continue
+                adapter_name, session_type, _session_id = parts
+                if adapter_name in excluded or session_type != "dm":
+                    continue
+                ts = float(
+                    getattr(session, "updated_at", None)
+                    or getattr(session, "timestamp", None)
+                    or 0
+                )
+                if ts >= best_ts:
+                    best_ts = ts
+                    best_sid = str(session.sid)
+            except Exception:  # noqa: BLE001
+                continue
+        return best_sid
+
+    def _publish_merged(self, payload: dict) -> bool:
+        """把一条游戏内消息写进合并会话（用目标会话自己的 adapter 与发送者身份）。"""
+        sid = self._merge_sid
+        if not sid:
+            return False
+        try:
+            adapter_name, session_type, session_id = sid.split(":", 2)
+        except ValueError:
+            return False
+        try:
+            adapter = self.ctx.adapter_mgr.get_adapter(adapter_name)
+        except Exception:  # noqa: BLE001
+            adapter = None
+        if adapter is None:
+            if not self._merge_warned:
+                self._merge_warned = True
+                logger.warning("%s 合并会话的适配器 %s 不在线，暂时丢弃游戏消息", _TAG, adapter_name)
+            return False
+        try:
+            cap = adapter.get_capability(IMCapability)
+        except Exception:  # noqa: BLE001
+            return False
+
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return False
+        player = str(payload.get("player") or "").strip() or self._player_name()
+        kind = str(payload.get("kind") or "chat")
+        world = self._world_of(str(payload.get("world") or ""))
+        now = int(time.time())
+        bot_name = self._bot_name()
+        sender = User(session_id if session_type == "dm" else player, player)
+        group = None if session_type == "dm" else Group(session_id, session_id)
+        event = KiraMessageEvent(
+            supported_elements=["text"],
+            timestamp=now,
+            adapter=adapter.info,
+            message=KiraIMMessage(
+                message_id="mc-" + uuid.uuid4().hex[:12],
+                self_id=bot_name,
+                timestamp=now,
+                bot=User(bot_name, bot_name),
+                sender=sender,
+                group=group,
+                chain=MessageChain([Text(text)]),
+                is_mentioned=True,
+                is_notice=False,
+                extra={
+                    "world": world,
+                    "voice": kind == "voice",
+                    "source": "kira_mc",
+                    "merged_from": "minecraft",
+                },
+            ),
+        )
+        try:
+            cap.publish(event)
+        except Exception:  # noqa: BLE001
+            logger.warning("%s 写入合并会话失败", _TAG, exc_info=True)
+            return False
+        return True
+
+    def _game_active(self) -> bool:
+        """最近是否有人在游戏里：模组在轮询，或日志还在冒新行。"""
+        if self._state is None:
+            return False
+        window = max(10, self._cfg_int("mirror_window_seconds", 120))
+        try:
+            stats = self._state.stats()
+            last = max(
+                float(stats.get("last_poll_ts") or 0.0),
+                float(stats.get("last_seen_ts") or 0.0),
+            )
+        except Exception:  # noqa: BLE001
+            last = 0.0
+        try:
+            if self._watcher is not None:
+                last = max(last, float(self._watcher.status().get("last_line_ts") or 0.0))
+        except Exception:  # noqa: BLE001
+            pass
+        return bool(last) and (time.time() - last) <= window
+
+    def _probe_models(self):
+        try:
+            self.ctx.provider_mgr.get_default_tts()
+            self._tts_ok = True
+        except Exception as exc:  # noqa: BLE001
+            self._tts_ok = False
+            logger.info("%s 全局默认 TTS 不可用：%s", _TAG, exc)
+        try:
+            self.ctx.provider_mgr.get_default_stt()
+            self._stt_ok = True
+        except Exception as exc:  # noqa: BLE001
+            self._stt_ok = False
+            logger.info("%s 全局默认 STT 不可用：%s", _TAG, exc)
+
+    # ------------------------------------------------------------------ 日志兜底
+    @staticmethod
+    def _detect_log_paths() -> list[str]:
+        """没配置日志路径时自动找：%APPDATA%、用户目录，以及各盘符下两层的 .minecraft。"""
+        roots: list[Path] = []
+        seen: set[str] = set()
+
+        def add_root(path: Path) -> None:
+            try:
+                key = str(path).lower()
+                if key in seen or not path.is_dir():
+                    return
+                if not (path / "logs").is_dir() and not (path / "versions").is_dir():
+                    return
+                seen.add(key)
+                roots.append(path)
+            except OSError:
+                return
+
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            add_root(Path(appdata) / ".minecraft")
+        home = Path.home()
+        add_root(home / ".minecraft")
+
+        skip = {
+            "windows", "program files", "program files (x86)", "programdata",
+            "$recycle.bin", "system volume information", "perflogs", "recovery",
+            "appdata", "intel", "nvidia", "amd", "temp", "tmp",
+        }
+        deadline = time.monotonic() + 2.0
+        for letter in (C, D, E, F, G):
+            root_dir = Path(letter + ":" + os.sep)
+            try:
+                if not root_dir.is_dir():
+                    continue
+                first = list(root_dir.iterdir())
+            except OSError:
+                continue
+            for level1 in first[:80]:
+                if time.monotonic() > deadline:
+                    break
+                try:
+                    if not level1.is_dir():
+                        continue
+                    name = level1.name.lower()
+                    if name == ".minecraft":
+                        add_root(level1)
+                        continue
+                    if name in skip or name.startswith("."):
+                        continue
+                    try:
+                        second = list(level1.iterdir())
+                    except OSError:
+                        continue
+                    for level2 in second[:60]:
+                        if time.monotonic() > deadline:
+                            break
+                        try:
+                            if level2.is_dir() and level2.name.lower() == ".minecraft":
+                                add_root(level2)
+                        except OSError:
+                            continue
+                except OSError:
+                    continue
+
+        patterns: list[str] = []
+        for root in roots:
+            try:
+                patterns.append(str(root / "logs" / "latest.log"))
+                if (root / "versions").is_dir():
+                    patterns.append(str(root / "versions" / "*" / "logs" / "latest.log"))
+            except OSError:
+                continue
+        return patterns
+
+    async def _start_logwatch(self):
+        if not self._cfg_bool("log_watch_enabled", False):
+            return
+        patterns = self._cfg_list("log_paths", [])
+        if not patterns:
+            patterns = self._detect_log_paths()
+            if patterns:
+                logger.info("%s 未配置日志路径，已自动探测 %s 个候选", _TAG, len(patterns))
+        self._log_paths = list(patterns)
+        if not patterns:
+            logger.info("%s 日志监听已开启但没有可用路径，跳过", _TAG)
+            return
+        watcher = logwatch.ChatLogWatcher(
+            patterns,
+            on_line=self._on_log_line,
+            poll_interval=self._cfg_float("log_poll_interval", 1.0),
+            logger=logger,
+        )
+        try:
+            await watcher.start()
+            self._watcher = watcher
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s 日志监听启动失败：%s", _TAG, exc)
+
+    async def _on_log_line(self, line: dict):
+        text = str(line.get("text") or "").strip()
+        if not text:
+            return
+        player = str(line.get("player") or "").strip()
+        kind = str(line.get("kind") or "chat")
+        if self._state is None:
+            return
+        if not self._state.note_ingest(player, text, kind):
+            return
+        await self._on_chat({
+            "player": player,
+            "text": text,
+            "kind": kind,
+            "addressed": True,
+            "source": "log",
+        })
+
+    # ------------------------------------------------------------------ 入站
+    async def _on_chat(self, payload: dict):
+        if not self._cfg_bool("enabled", True):
+            return
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return
+        self._last_user_ts = time.time()
+        player = str(payload.get("player") or "").strip() or self._player_name()
+        kind = str(payload.get("kind") or "chat")
+        addressed = bool(payload.get("addressed", False))
+        world = str(payload.get("world") or "").strip()
+        system = kind == "system"
+
+        allow = [item.lower() for item in self._cfg_list("allow_players", [])]
+        if allow and player.lower() not in allow:
+            logger.debug("%s 忽略不在允许名单里的玩家：%s", _TAG, player)
+            return
+
+        if self._state is not None:
+            self._state.record_chat(player, text)
+
+        if system and not self._cfg_bool("relay_system", False):
+            return
+        if (not system) and (not self._cfg_bool("respond_to_all", True)) and not addressed:
+            return
+
+        if self._merge_sid:
+            if self._publish_merged({
+                "player": player,
+                "text": text,
+                "kind": kind,
+                "world": world,
+                "addressed": addressed,
+            }):
+                return
+            # 合并会话暂时写不进去时，退回独立会话，至少别把消息丢了
+
+        cap = self._capability()
+        if cap is None:
+            logger.warning("%s 会话适配器未就绪，丢弃来自 %s 的消息：%s", _TAG, player, text[:40])
+            return
+        try:
+            cap.publish_inbound(
+                player,
+                text,
+                self._world_of(world),
+                is_voice=(kind == "voice"),
+                addressed=True,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("%s 投递入站消息失败", _TAG, exc_info=True)
+
+    def _world_of(self, world: str) -> str:
+        world = str(world or "").strip()
+        if world:
+            return world
+        state = self._state.get_state() if self._state is not None else None
+        if state is not None and state.world:
+            return state.world
+        return "minecraft"
+
+    async def _on_state(self, payload: dict):
+        # 状态由 BridgeState 负责保存；这里只留一个挂钩方便将来扩展
+        return None
+
+    # ------------------------------------------------------------------ 语音识别
+    async def _on_voice(self, wav: bytes, player: str) -> str:
+        if not self._cfg_bool("stt_enabled", True):
+            raise RuntimeError("语音输入已在插件配置里关闭")
+        info = voice.wav_info(wav)
+        if not info.get("ok"):
+            raise RuntimeError("录音不是有效的 WAV")
+        if int(info.get("bits") or 0) != 16:
+            raise RuntimeError("需要 16bit PCM 录音")
+        limit = max(3, self._cfg_int("stt_max_seconds", 30))
+        if float(info.get("seconds") or 0.0) > limit:
+            raise RuntimeError(f"录音超过 {limit} 秒")
+
+        player = str(player or "").strip() or self._player_name()
+        target = (self._data_dir or Path(tempfile.gettempdir())) / "inbox"
+        path = voice.save_bytes(
+            str(target / f"{int(time.time() * 1000)}_{player}.wav"), wav
+        )
+        try:
+            client = self.ctx.provider_mgr.get_default_stt()
+            transcript = await speech_to_text(client, Record(path, mime="audio/wav"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s 语音识别失败：%s", _TAG, exc)
+            raise
+        transcript = (transcript or "").strip()
+        try:
+            await asyncio.to_thread(os.unlink, path)
+        except OSError:
+            pass
+        except Exception:  # noqa: BLE001
+            pass
+        self._prune_inbox(target)
+        if transcript:
+            logger.info("%s 语音识别结果（%s）：%s", _TAG, player, transcript[:80])
+            await self._on_chat({
+                "player": player,
+                "kind": "voice",
+                "text": transcript,
+                "addressed": True,
+            })
+        return transcript
+
+    # ------------------------------------------------------------------ 出站
+    async def _on_reply(self, sid: str, chain) -> None:
+        text = self._chain_text(chain)
+        if not text:
+            return
+        if self._state is None:
+            return
+        self._last_reply_ts = time.time()
+        for segment in self._split_chat(text):
+            self._state.enqueue(segment, style="kira")
+        if self._cfg_bool("tts_enabled", True):
+            self._enqueue_speech(text)
+
+    @staticmethod
+    def _chain_text(chain) -> str:
+        parts: list[str] = []
+        try:
+            for element in chain:
+                text = getattr(element, "text", None)
+                if isinstance(text, str):
+                    parts.append(text)
+        except Exception:  # noqa: BLE001
+            return ""
+        return "".join(parts).strip()
+
+    def _split_chat(self, text: str) -> list[str]:
+        limit = max(40, self._cfg_int("max_chat_chars", 180))
+        segments: list[str] = []
+        for line in str(text).splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if len(line) <= limit:
+                segments.append(line)
+                continue
+            buffer = ""
+            for sentence in voice.split_sentences(line, limit):
+                if len(buffer) + len(sentence) <= limit:
+                    buffer += sentence
+                else:
+                    if buffer:
+                        segments.append(buffer)
+                    buffer = sentence
+            if buffer:
+                segments.append(buffer)
+        return segments[:8]
+
+    # ------------------------------------------------------------------ TTS
+    def _enqueue_speech(self, text: str) -> None:
+        queue = self._speech_queue
+        if queue is None:
+            return
+        cleaned = voice.clean_for_speech(text, self._cfg_int("tts_max_chars", 120))
+        if not cleaned:
+            return
+        try:
+            while queue.qsize() >= 2:
+                queue.get_nowait()
+            queue.put_nowait(cleaned)
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 语音入队失败", _TAG, exc_info=True)
+
+    async def _speech_worker(self) -> None:
+        queue = self._speech_queue
+        if queue is None:
+            return
+        while True:
+            text = await queue.get()
+            try:
+                await self._say_aloud(text)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.warning("%s 朗读失败", _TAG, exc_info=True)
+            finally:
+                queue.task_done()
+
+    async def _say_aloud(self, text: str) -> None:
+        if not self._cfg_bool("tts_enabled", True):
+            return
+        try:
+            client = self.ctx.provider_mgr.get_default_tts()
+        except Exception as exc:  # noqa: BLE001
+            logger.info("%s 全局默认 TTS 不可用：%s", _TAG, exc)
+            return
+        try:
+            record = await text_to_speech(client, text)
+        except Exception:  # noqa: BLE001
+            logger.warning("%s TTS 合成失败", _TAG, exc_info=True)
+            return
+        if record is None:
+            return
+        try:
+            path = await record.to_path()
+        except Exception:  # noqa: BLE001
+            logger.warning("%s TTS 结果落盘失败", _TAG, exc_info=True)
+            return
+        if path:
+            self._track_audio(path)
+        if path and self._cfg_bool("tts_play_local", True):
+            played = voice.play_audio(path, volume=self._cfg_int("tts_volume", 100))
+            logger.info("%s 语音播放%s：%s", _TAG, "已开始" if played else "失败", path)
+
+    def _track_audio(self, path: str) -> None:
+        """只留最近 8 个自己播放过的音频，被挤出去的立刻删盘。"""
+        try:
+            if self._audio_files.maxlen and len(self._audio_files) >= self._audio_files.maxlen:
+                old = self._audio_files.popleft()
+                try:
+                    Path(old).unlink()
+                except OSError:
+                    pass
+            self._audio_files.append(str(path))
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 记录音频文件失败", _TAG, exc_info=True)
+
+    @staticmethod
+    def _prune_inbox(folder: Path, keep: int = 10) -> None:
+        """录音原件只留最近 keep 个，避免 inbox 无限长。"""
+        try:
+            files = [item for item in folder.glob("*.wav") if item.is_file()]
+            if len(files) <= keep:
+                return
+            files.sort(key=lambda item: item.stat().st_mtime)
+            for item in files[: len(files) - keep]:
+                try:
+                    item.unlink()
+                except OSError:
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ------------------------------------------------------------------ 提示词注入
+    @on.llm_request(priority=Priority.LOW)
+    async def inject_game_state(self, event, req, tag_set, *_):
+        try:
+            if self._state is None:
+                return
+            session = getattr(event, "session", None)
+            if session is None:
+                return
+            sid = str(getattr(session, "sid", "") or "")
+            own_session = sid.startswith(f"{self._adapter_name}:")
+            merged_session = bool(self._merge_sid) and sid == self._merge_sid
+            if not (own_session or merged_session):
+                return
+            if merged_session and not self._game_active():
+                return
+            lines: list[str] = []
+            state = self._state.get_state()
+            if state is not None:
+                details = []
+                if state.hp is not None:
+                    details.append(f"生命 {state.hp:g}/20")
+                if state.food is not None:
+                    details.append(f"饱食度 {state.food}")
+                if state.dim:
+                    details.append(f"维度 {state.dim}")
+                if state.x is not None and state.y is not None and state.z is not None:
+                    details.append(f"坐标 {state.x:.0f},{state.y:.0f},{state.z:.0f}")
+                if state.weather:
+                    details.append(f"天气 {state.weather}")
+                if not state.alive:
+                    details.append("状态 已死亡/等待重生")
+                if details:
+                    lines.append("你现在和主人一起在 Minecraft 里：" + "，".join(details))
+            recent = self._state.recent_chat(min(6, self._cfg_int("recent_chat_lines", 6)))
+            if recent:
+                lines.append(
+                    "最近的游戏内聊天："
+                    + "；".join(f"{str(who)[:16]}: {str(what)[:80]}" for who, what in recent)
+                )
+            if not lines:
+                return
+            content = "【Minecraft 现场】" + " ".join(lines) + "（回复会直接显示在游戏聊天栏）"
+            system_prompt = getattr(req, "system_prompt", None)
+            if isinstance(system_prompt, list):
+                system_prompt.append(Prompt(
+                    content=content, name="mc_state", source="system", persist=False,
+                ))
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 注入游戏状态失败", _TAG, exc_info=True)
+
+    # ------------------------------------------------------------------ 合并模式回传
+    @on.message_sent(priority=Priority.LOW)
+    async def mirror_reply_to_game(self, event, chain, result, *_):
+        """合并会话模式下，把她发到统一线的话镜像到游戏聊天栏并朗读。
+
+        只有“最近真的在游戏里”才投递（避免把 App/WebUI 的回复也刷进游戏队列）。
+        """
+        try:
+            if not self._merge_sid or self._state is None:
+                return
+            if not self._cfg_bool("mirror_reply_to_game", True):
+                return
+            session = getattr(event, "session", None)
+            sid = str(getattr(session, "sid", "") or "")
+            if sid != self._merge_sid:
+                return
+            if not self._game_active():
+                return
+            text = self._chain_text(chain)
+            if not text:
+                return
+            self._last_reply_ts = time.time()
+            for segment in self._split_chat(text):
+                self._state.enqueue(segment, style="kira")
+            if self._cfg_bool("tts_enabled", True):
+                self._enqueue_speech(text)
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 镜像回复到游戏失败", _TAG, exc_info=True)
+
+    # ------------------------------------------------------------------ 工具
+    @register.tool(
+        name="mc_game_state",
+        description=(
+            "查看主人在 Minecraft 里的当前状态（生命、饱食度、维度、坐标、天气、是否存活）"
+            "以及最近几条游戏内聊天。主人聊到游戏里的事、或你想知道他那边的情况时调用。"
+        ),
+        params={
+            "type": "object",
+            "properties": {
+                "player": {"type": "string", "description": "可选：玩家名，留空则取最近上报状态"}
+            },
+            "additionalProperties": False,
+        },
+    )
+    async def tool_game_state(self, event, player: str = "", **kwargs):
+        state = self._state.get_state(player) if self._state is not None else None
+        payload = {
+            "ok": True,
+            "connected": bool(state and (time.time() - state.updated_at) < 30),
+            "state": state.to_dict() if state else None,
+            "recent_chat": [[who, what] for who, what in (self._state.recent_chat(8) if self._state else [])],
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    @register.tool(
+        name="mc_say",
+        description=(
+            "主动往主人的 Minecraft 聊天栏发一句话（会同时用 TTS 念出来）。"
+            "当你想在游戏里主动找他、或他让你在游戏里说点什么时调用。"
+        ),
+        params={
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "要说的话，一两句，别太长"}
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    )
+    async def tool_say(self, event, text: str = "", **kwargs):
+        text = str(text or "").strip()
+        if not text:
+            return json.dumps({"ok": False, "error": "empty text"}, ensure_ascii=False)
+        if self._state is None:
+            return json.dumps({"ok": False, "error": "bridge not ready"}, ensure_ascii=False)
+        segments = self._split_chat(text)
+        for segment in segments:
+            self._state.enqueue(segment, style="kira")
+        if self._cfg_bool("tts_enabled", True):
+            self._enqueue_speech(text)
+        return json.dumps({"ok": True, "queued": len(segments)}, ensure_ascii=False)
+
+    # ------------------------------------------------------------------ 定时主动说话
+    async def _auto_chat_loop(self) -> None:
+        """每隔一段时间主动找他说一句；间隔可配（秒），带抖动避免机械感。"""
+        while True:
+            interval = max(5, self._cfg_int("auto_chat_interval_seconds", 300))
+            jitter = max(0, min(90, self._cfg_int("auto_chat_jitter_percent", 20)))
+            factor = random.uniform(1.0 - jitter / 100.0, 1.0 + jitter / 100.0)
+            delay = max(5.0, interval * factor)
+            await asyncio.sleep(delay)
+            try:
+                await self._auto_chat_once(interval)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 主动说话失败", _TAG, exc_info=True)
+
+    async def _auto_chat_once(self, interval: int) -> None:
+        if not self._cfg_bool("auto_chat_enabled", True):
+            return
+        if self._cfg_bool("auto_chat_only_in_game", True) and not self._game_active():
+            return
+        now = time.time()
+        if now - self._last_user_ts < max(30.0, interval * 0.5):
+            return  # 刚聊过，别抢话
+        if now - self._last_reply_ts < max(15.0, interval * 0.3):
+            return
+
+        sid = self._merge_sid
+        if not sid:
+            own = f"{self._adapter_name}:gm:{self._world_of('')}"
+            try:
+                session = await self.ctx.session_mgr.get_session(own, include_content=False)
+            except Exception:  # noqa: BLE001
+                session = None
+            if session is None:
+                return
+            sid = own
+
+        prompt = self._cfg_str("auto_chat_prompt", DEFAULT_AUTO_PROMPT) or DEFAULT_AUTO_PROMPT
+        try:
+            await self.ctx.publish_notice(sid, MessageChain([Text(prompt)]), is_mentioned=True)
+            self._last_reply_ts = now  # 粗粒度防连发
+            logger.info("%s 已触发主动说话（每 %s 秒 ±%s%%）", _TAG, interval,
+                        self._cfg_int("auto_chat_jitter_percent", 20))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s 主动说话失败：%s", _TAG, exc)
+
+    # ------------------------------------------------------------------ 指令（可选）
+    def _cmd_enabled(self) -> bool:
+        return self._cfg_bool("command_enabled", True) and self._cfg_str("command_mode", "allowlist") != "off"
+
+    @staticmethod
+    def _norm_command(raw: str) -> str:
+        value = str(raw or "").strip()
+        while value.startswith("/"):
+            value = value[1:].lstrip()
+        return value
+
+    def _check_command(self, raw: str) -> tuple[str, str]:
+        """返回 (规范化指令, 拒绝原因)；原因为空表示通过。"""
+        if not self._cfg_bool("command_enabled", True):
+            return "", "指令执行已在插件配置里关闭"
+        mode = self._cfg_str("command_mode", "allowlist").strip().lower()
+        if mode == "off":
+            return "", "指令执行模式为 off"
+        if any(ch in raw for ch in ("\n", "\r", "\x00")):
+            return "", "指令里不能有换行/控制字符"
+        command = self._norm_command(raw)
+        if not command:
+            return "", "指令为空"
+        if len(command) > 200:
+            return "", "指令太长了"
+        name = command.split(" ", 1)[0].lower()
+        if not name or not all(ch.isalnum() or ch in "_-" for ch in name):
+            return "", f"无法识别的指令名：{name}"
+
+        deny = {str(item).strip().lstrip("/").lower() for item in self._cfg_list("command_denylist", [])}
+        if name in deny:
+            return "", f"/{name} 在黑名单里，永远不允许她执行"
+        if mode != "all":
+            allow = [
+                str(item).strip().lstrip("/").lower()
+                for item in self._cfg_list("command_allowlist", [])
+            ]
+            if name not in allow:
+                return "", f"/{name} 不在白名单里（可在插件配置的「指令」段添加）"
+
+        # 限流
+        limit = max(1, self._cfg_int("command_max_per_minute", 6))
+        now = time.time()
+        recent = [ts for ts in self._cmd_times if now - ts < 60]
+        if len(recent) >= limit:
+            return "", f"一分钟内最多执行 {limit} 条指令"
+        self._cmd_times.clear()
+        self._cmd_times.extend(recent)
+        self._cmd_times.append(now)
+        return command, ""
+
+    @register.tool(
+        name="mc_run_command",
+        description=(
+            "在主人的 Minecraft 里以他的身份执行一条原版指令（走数据包，不占用他的聊天输入框）。"
+            "只有主人明确要求改时间/天气/给物品/传送/加效果等才调用，用标准语法，例如 "
+            "/give @s diamond 3、/time set day、/effect give @s speed 60 1。"
+            "受插件白名单限制（/op、/ban、/stop 等永远禁止）；执行前不要说废话，执行后简短说明做了什么。"
+            "他不在游戏里时不要调用。"
+        ),
+        params={
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "完整指令，带或不带开头的 / 都行"},
+                "reason": {"type": "string", "description": "可选：为什么执行"},
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+    )
+    async def tool_run_command(self, event, command: str = "", reason: str = "", **kwargs):
+        if self._state is None:
+            return json.dumps({"ok": False, "error": "bridge not ready"}, ensure_ascii=False)
+        if not self._game_active():
+            return json.dumps({"ok": False, "error": "主人现在不在游戏里"}, ensure_ascii=False)
+        normalized, why = self._check_command(command)
+        if why:
+            logger.info("%s 拒绝指令 %r：%s", _TAG, command, why)
+            return json.dumps({"ok": False, "error": why}, ensure_ascii=False)
+        self._state.enqueue("/" + normalized, style="command", kind="command")
+        logger.info("%s 已排队指令 /%s（%s）", _TAG, normalized, reason or "无理由")
+        return json.dumps({"ok": True, "queued": True, "command": "/" + normalized}, ensure_ascii=False)
+
+    # ------------------------------------------------------------------ WebUI API
+    @register.api(method="POST", path="/setup", auth=True)
+    async def api_setup(self, request: Request):
+        """一键推荐配置：合并会话 + 语音 + 主动说话 + 日志兜底 + 指令白名单。"""
+        try:
+            detected = self._detect_log_paths()
+            cfg = dict(self.plugin_cfg or {})
+            basic = dict(cfg.get("section_basic") or {})
+            basic.update({
+                "enabled": True,
+                "host": "127.0.0.1",
+                "port": self._cfg_int("port", bridge.DEFAULT_PORT),
+                "adapter_name": self._cfg_str("adapter_name", DEFAULT_ADAPTER_NAME),
+                "auto_create_adapter": True,
+            })
+            chat = dict(cfg.get("section_chat") or {})
+            chat.setdefault("respond_to_all", True)
+            voice = dict(cfg.get("section_voice") or {})
+            voice.update({"tts_enabled": True, "tts_play_local": True, "stt_enabled": True})
+            session = dict(cfg.get("section_session") or {})
+            session.update({"session_mode": "merge", "mirror_reply_to_game": True})
+            auto = dict(cfg.get("section_auto") or {})
+            auto.update({"auto_chat_enabled": True, "auto_chat_interval_seconds": 300})
+            sources = dict(cfg.get("section_sources") or {})
+            existing = [str(item) for item in (sources.get("log_paths") or []) if str(item).strip()]
+            merged_paths: list[str] = []
+            for item in existing + detected:
+                if item and item not in merged_paths:
+                    merged_paths.append(item)
+            sources.update({"log_watch_enabled": True, "log_paths": merged_paths})
+            command = dict(cfg.get("section_command") or {})
+            command.setdefault("command_enabled", True)
+            command.setdefault("command_mode", "allowlist")
+
+            cfg.update({
+                "section_basic": basic,
+                "section_chat": chat,
+                "section_voice": voice,
+                "section_session": session,
+                "section_auto": auto,
+                "section_sources": sources,
+                "section_command": command,
+            })
+            self.plugin_cfg = cfg
+            saved = self._save_plugin_config(cfg)
+            logger.info("%s 已应用一键推荐配置（保存=%s，日志候选=%s）", _TAG, saved, len(detected))
+            return {
+                "ok": True,
+                "saved": saved,
+                "log_paths": merged_paths,
+                "note": "已应用推荐配置；重载插件后生效",
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s 一键配置失败：%s", _TAG, exc)
+            return {"ok": False, "error": str(exc)}
+
+    @register.api(method="GET", path="/status", auth=True)
+    async def api_status(self, request: Request):
+        stats = self._state.stats() if self._state is not None else {}
+        watcher = self._watcher.status() if self._watcher is not None else {"running": False}
+        return {
+            "ok": True,
+            "enabled": self._cfg_bool("enabled", True),
+            "running": bool(self._server and self._server.running),
+            "host": self._cfg_str("host", bridge.DEFAULT_HOST),
+            "port": self._server.port if self._server else self._cfg_int("port", bridge.DEFAULT_PORT),
+            "adapter": self._adapter_name,
+            "adapter_ready": self._adapter_inst is not None,
+            "session": self._merge_sid or f"{self._adapter_name}:gm:<世界>",
+            "session_mode": self._session_mode(),
+            "merge_into": self._merge_sid,
+            "game_active": self._game_active(),
+            "commands": {
+                "enabled": self._cfg_bool("command_enabled", True),
+                "mode": self._cfg_str("command_mode", "allowlist"),
+                "allowlist": self._cfg_list("command_allowlist", []),
+                "max_per_minute": self._cfg_int("command_max_per_minute", 6),
+            },
+            "log_paths": self._log_paths,
+            "auto_chat": {
+                "enabled": self._cfg_bool("auto_chat_enabled", True),
+                "interval_seconds": self._cfg_int("auto_chat_interval_seconds", 300),
+                "only_in_game": self._cfg_bool("auto_chat_only_in_game", True),
+            },
+            "tts": self._tts_ok,
+            "stt": self._stt_ok,
+            "logwatch": watcher,
+            "stats": stats,
+            "state": (self._state.get_state().to_dict() if (self._state and self._state.get_state()) else None),
+            "recent_chat": [[who, what] for who, what in (self._state.recent_chat(10) if self._state else [])],
+            "uptime": round(time.time() - self._started_at, 1) if self._started_at else 0,
+        }
+
+    @register.api(method="POST", path="/test_say", auth=True)
+    async def api_test_say(self, request: Request):
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "error": "bad json"}
+        text = str((payload or {}).get("text") or "").strip()
+        if not text:
+            return {"ok": False, "error": "empty text"}
+        if self._state is None:
+            return {"ok": False, "error": "bridge not ready"}
+        segments = self._split_chat(text)
+        for segment in segments:
+            self._state.enqueue(segment, style="kira")
+        if self._cfg_bool("tts_enabled", True):
+            self._enqueue_speech(text)
+        return {"ok": True, "queued": len(segments)}
+
+    # ------------------------------------------------------------------ 页面
+    @register.page(
+        "/status",
+        menu=PageMenu(
+            label={"zh": "我的世界", "en": "Minecraft"},
+            icon="Monitor",
+            order=60,
+        ),
+    )
+    def page_status(self):
+        return PluginPage.from_folder("./web")

@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+out/
+out-test/
+out-live/
+stage/
+*.log
+.DS_Store
+Thumbs.db

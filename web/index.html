@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>我的世界 · KiraAI 连接器</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1115;
+    --panel: #171a21;
+    --line: #262b36;
+    --text: #e6e9ef;
+    --muted: #8b93a7;
+    --accent: #7c5cff;
+    --ok: #3ddc97;
+    --warn: #ffb020;
+    --bad: #ff5c7a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px;
+    background: radial-gradient(1200px 600px at 20% -10%, #1b2030 0%, var(--bg) 60%);
+    color: var(--text);
+    font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
+  header { display: flex; align-items: center; gap: 12px; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 10px currentColor; }
+  .dot.on { background: var(--ok); color: var(--ok); }
+  .dot.off { background: var(--bad); color: var(--bad); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    padding: 14px 16px; min-height: 84px;
+  }
+  .card .label { color: var(--muted); font-size: 12px; letter-spacing: .4px; }
+  .card .value { font-size: 20px; font-weight: 600; margin-top: 4px; word-break: break-all; }
+  .card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  section h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
+  pre {
+    margin: 0; padding: 12px; background: #0c0e13; border: 1px solid var(--line);
+    border-radius: 10px; overflow: auto; max-height: 240px; color: #c6cede; font-size: 12.5px;
+  }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  input[type=text] {
+    flex: 1 1 320px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: #0c0e13; color: var(--text); outline: none;
+  }
+  input[type=text]:focus { border-color: var(--accent); }
+  button {
+    padding: 10px 18px; border-radius: 10px; border: 1px solid #5b45c9;
+    background: linear-gradient(180deg, #7c5cff, #6647e0); color: #fff; cursor: pointer;
+    font-weight: 600;
+  }
+  button:active { transform: translateY(1px); }
+  button.ghost { background: transparent; border-color: var(--line); color: var(--muted); }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: #1e6b4d; }
+  .pill.bad { color: var(--bad); border-color: #6b2033; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span id="dot" class="dot"></span>
+    <h1>我的世界 · KiraAI 连接器</h1>
+    <span id="uptime" class="pill">—</span>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">本地桥</div>
+      <div class="value" id="bridge">—</div>
+      <div class="sub" id="bridge-sub">127.0.0.1</div>
+    </div>
+    <div class="card">
+      <div class="label">会话适配器</div>
+      <div class="value" id="adapter">—</div>
+      <div class="sub" id="adapter-sub">mc:gm:&lt;世界&gt;</div>
+    </div>
+    <div class="card">
+      <div class="label">语音</div>
+      <div class="value" id="voice">—</div>
+      <div class="sub">TTS / STT 走全局默认模型</div>
+    </div>
+    <div class="card">
+      <div class="label">日志兜底</div>
+      <div class="value" id="logwatch">—</div>
+      <div class="sub" id="logwatch-sub">不装模组也能听</div>
+    </div>
+    <div class="card">
+      <div class="label">指令</div>
+      <div class="value" id="commands">—</div>
+      <div class="sub">白名单 / 不可用</div>
+    </div>
+    <div class="card">
+      <div class="label">上行 / 出站</div>
+      <div class="value" id="counts">—</div>
+      <div class="sub">收到消息 / 待发队列</div>
+    </div>
+  </div>
+
+  <section>
+    <h2>让她说一句（会显示在游戏聊天栏，并按配置朗读）</h2>
+    <div class="row">
+      <input id="say" type="text" placeholder="比如：主人，天黑了，记得回家点个灯" />
+      <button id="send">发到游戏</button>
+      <button id="setup" class="ghost">一键推荐配置</button>
+      <button id="refresh" class="ghost">刷新</button>
+    </div>
+    <div class="hint">游戏没开时会先排队，开游戏后由模组取走。</div>
+  </section>
+
+  <section>
+    <h2>游戏状态</h2>
+    <pre id="state">—</pre>
+  </section>
+
+  <section>
+    <h2>最近的游戏内聊天</h2>
+    <pre id="chat">—</pre>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const API = "/api/plugin/kira_mc";
+
+function pill(el, ok, text) {
+  el.textContent = text;
+  el.className = "pill " + (ok ? "ok" : "bad");
+}
+
+async function refresh() {
+  try {
+    const resp = await fetch(API + "/status", { credentials: "include", cache: "no-store" });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    render(await resp.json());
+  } catch (err) {
+    $("dot").className = "dot off";
+    $("bridge").textContent = "未响应";
+    $("bridge-sub").textContent = String(err);
+  }
+}
+
+function render(data) {
+  $("dot").className = "dot " + (data.running ? "on" : "off");
+  $("uptime").textContent = "运行 " + (data.uptime || 0) + "s";
+
+  $("bridge").textContent = data.running ? "已监听" : "未启动";
+  $("bridge-sub").textContent = (data.host || "127.0.0.1") + ":" + (data.port || "—");
+
+  $("adapter").textContent = data.adapter_ready ? "就绪" : "缺失";
+  $("adapter-sub").textContent = (data.adapter || "mc") + ":gm:<世界>";
+
+  const tts = data.tts === true ? "TTS 可用" : data.tts === false ? "TTS 不可用" : "TTS 未知";
+  const stt = data.stt === true ? "STT 可用" : data.stt === false ? "STT 不可用" : "STT 未知";
+  $("voice").textContent = tts + " / " + stt;
+
+  const lw = data.logwatch || {};
+  $("logwatch").textContent = lw.running ? "监听中" : "关闭";
+  $("logwatch-sub").textContent = lw.running ? (lw.file || "等待日志") : "在插件配置里开启";
+
+  const commands = data.commands || {};
+  const allow = (commands.allowlist || []).length;
+  $("commands").textContent = commands.enabled ? (commands.mode + " · " + allow + " 条") : "已关闭";
+
+  const stats = data.stats || {};
+  $("counts").textContent = (stats.ingested || 0) + " / " + (stats.queue_size || 0);
+  $("state").textContent = data.state ? JSON.stringify(data.state, null, 2) : "还没有收到游戏状态（进世界后模组每 5 秒上报一次）";
+  const chat = data.recent_chat || [];
+  $("chat").textContent = chat.length
+    ? chat.map(([who, what]) => (who ? who + ": " : "") + what).join("\n")
+    : "还没有聊天记录";
+}
+
+async function send() {
+  const text = $("say").value.trim();
+  if (!text) return;
+  $("send").disabled = true;
+  try {
+    const resp = await fetch(API + "/test_say", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text })
+    });
+    const data = await resp.json();
+    if (!data.ok) alert(data.error || "发送失败");
+    else $("say").value = "";
+  } catch (err) {
+    alert("发送失败：" + err);
+  } finally {
+    $("send").disabled = false;
+    refresh();
+  }
+}
+
+async function applySetup() {
+  const button = $("setup");
+  button.disabled = true;
+  try {
+    const resp = await fetch(API + "/setup", { method: "POST", credentials: "include" });
+    const data = await resp.json();
+    if (!data.ok) {
+      alert("应用失败：" + (data.error || "未知错误"));
+      return;
+    }
+    await fetch("/api/plugins/kira_mc/reload", { method: "POST", credentials: "include" });
+    alert("已应用推荐配置并重载插件。\n语音/合并会话/主动说话/日志兜底都已打开。");
+    refresh();
+  } catch (err) {
+    alert("应用失败：" + err);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$("setup").addEventListener("click", applySetup);
+$("send").addEventListener("click", send);
+$("say").addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+$("refresh").addEventListener("click", refresh);
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>
