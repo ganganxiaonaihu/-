@@ -125,6 +125,12 @@
         "type": "float",
         "default": 6.0,
         "hint": "正常按“一轮结束”只读一次；这个窗口是兜底（防止异常时永远不读）。设 0 等于每条消息单独读"
+      },
+      "tts_only_in_game": {
+        "name": "只在游戏开着时朗读",
+        "type": "switch",
+        "default": true,
+        "hint": "游戏没开时，手机聊天的回复不会在电脑上出声（推荐开）"
       }
     }
   },
@@ -240,10 +246,10 @@
         "hint": "仅在你游戏在线时"
       },
       "mirror_window_seconds": {
-        "name": "在线判定窗口（秒）",
+        "name": "游戏在线判定窗口（秒）",
         "type": "integer",
-        "default": 120,
-        "hint": "多久内有游戏动静算在线"
+        "default": 90,
+        "hint": "最近这么多秒内模组有轮询/日志有新行，才算“游戏开着”；超过就不再镜像/朗读"
       },
       "mirror_game_turns_only": {
         "name": "只回传游戏触发的回复",

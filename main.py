@@ -483,7 +483,7 @@ class KiraMcPlugin(BasePlugin):
         """最近是否有人在游戏里：模组在轮询，或日志还在冒新行。"""
         if self._state is None:
             return False
-        window = max(10, self._cfg_int("mirror_window_seconds", 120))
+        window = max(10, self._cfg_int("mirror_window_seconds", 90))
         try:
             stats = self._state.stats()
             last = max(
@@ -889,6 +889,9 @@ class KiraMcPlugin(BasePlugin):
 
     async def _say_aloud(self, text: str) -> None:
         if not self._cfg_bool("tts_enabled", True):
+            return
+        if self._cfg_bool("tts_only_in_game", True) and not self._game_active():
+            logger.debug("%s 游戏不在线，跳过本机朗读", _TAG)
             return
         try:
             client = self.ctx.provider_mgr.get_default_tts()
@@ -1301,6 +1304,124 @@ class KiraMcPlugin(BasePlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("%s 一键配置失败：%s", _TAG, exc)
             return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------ 快速设置
+    _QUICK_SECTIONS = {
+        "enabled": "section_basic",
+        "tts_enabled": "section_voice",
+        "tts_only_in_game": "section_voice",
+        "tts_strip_actions": "section_voice",
+        "session_mode": "section_session",
+        "mirror_game_turns_only": "section_session",
+        "mirror_window_seconds": "section_session",
+        "auto_chat_enabled": "section_auto",
+        "auto_chat_interval_seconds": "section_auto",
+        "command_enabled": "section_command",
+        "log_watch_enabled": "section_sources",
+    }
+    _QUICK_META = {
+        "enabled": {"label": "插件总开关", "type": "switch"},
+        "tts_enabled": {"label": "朗读她的回复", "type": "switch"},
+        "tts_only_in_game": {"label": "只在游戏开着时朗读", "type": "switch",
+                             "hint": "关掉后手机聊天也会在电脑上读（不建议）"},
+        "tts_strip_actions": {"label": "朗读跳过动作描写", "type": "switch"},
+        "session_mode": {"label": "会话模式", "type": "enum", "options": ["merge", "own"],
+                         "hint": "merge=并入平时会话（同一份记忆）"},
+        "mirror_game_turns_only": {"label": "只回传游戏回合", "type": "switch"},
+        "mirror_window_seconds": {"label": "游戏在线判定窗口（秒）", "type": "integer",
+                                  "min": 10, "max": 600},
+        "auto_chat_enabled": {"label": "定时主动说话", "type": "switch"},
+        "auto_chat_interval_seconds": {"label": "主动说话间隔（秒）", "type": "integer",
+                                       "min": 5, "max": 86400},
+        "command_enabled": {"label": "允许执行游戏指令", "type": "switch"},
+        "log_watch_enabled": {"label": "日志兜底（不装模组也能听）", "type": "switch"},
+    }
+
+    def _quick_value(self, key: str):
+        value = self._cfg_get(key, None)
+        section = self._QUICK_SECTIONS.get(key)
+        if value is None and section:
+            block = (self.plugin_cfg or {}).get(section) or {}
+            value = block.get(key)
+        return value
+
+    def _apply_quick_value(self, key: str, value):
+        meta = self._QUICK_META.get(key) or {}
+        kind = meta.get("type")
+        if kind == "switch":
+            if isinstance(value, str):
+                value = value.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                value = bool(value)
+        elif kind == "integer":
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} 需要整数")
+            value = max(int(meta.get("min", 0)), min(int(meta.get("max", 10 ** 9)), value))
+        elif kind == "enum":
+            options = meta.get("options") or []
+            if value not in options:
+                raise ValueError(f"{key} 只能是 {options}")
+        section = self._QUICK_SECTIONS.get(key)
+        if not section:
+            raise ValueError(f"不支持的设置项：{key}")
+        block = dict((self.plugin_cfg or {}).get(section) or {})
+        block[key] = value
+        cfg = dict(self.plugin_cfg or {})
+        cfg[section] = block
+        self.plugin_cfg = cfg
+        return value
+
+    @register.api(method="GET", path="/quick", auth=True)
+    async def api_quick_get(self, request: Request):
+        values = {}
+        for key in self._QUICK_SECTIONS:
+            values[key] = self._quick_value(key)
+        return {"ok": True, "values": values, "meta": self._QUICK_META,
+                "game_active": self._game_active()}
+
+    @register.api(method="POST", path="/quick", auth=True)
+    async def api_quick_set(self, request: Request):
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "error": "bad json"}
+        values = (payload or {}).get("values") or {}
+        if not isinstance(values, dict):
+            return {"ok": False, "error": "values 需要是对象"}
+        changed = []
+        try:
+            for key, value in values.items():
+                if key not in self._QUICK_SECTIONS:
+                    raise ValueError(f"不支持的设置项：{key}")
+                self._apply_quick_value(key, value)
+                changed.append(key)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if changed:
+            self._save_plugin_config(self.plugin_cfg or {})
+        # 改会话模式后重新解析目标；改日志开关后重启监听
+        if "session_mode" in changed:
+            try:
+                await self._resolve_session_mode()
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 应用会话模式失败", _TAG, exc_info=True)
+        if "log_watch_enabled" in changed:
+            try:
+                if self._watcher is not None:
+                    await self._watcher.stop()
+                    self._watcher = None
+                await self._start_logwatch()
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 重启用日志监听失败", _TAG, exc_info=True)
+        logger.info("%s 快速设置已更新：%s", _TAG, ", ".join(changed) or "无变化")
+        return {
+            "ok": True,
+            "changed": changed,
+            "values": {key: self._quick_value(key) for key in self._QUICK_SECTIONS},
+            "game_active": self._game_active(),
+        }
 
     @register.api(method="GET", path="/status", auth=True)
     async def api_status(self, request: Request):

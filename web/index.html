@@ -9,6 +9,7 @@
     color-scheme: dark;
     --bg: #0f1115;
     --panel: #171a21;
+    --panel-2: #1d2129;
     --line: #262b36;
     --text: #e6e9ef;
     --muted: #8b93a7;
@@ -19,48 +20,79 @@
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; padding: 24px;
-    background: radial-gradient(1200px 600px at 20% -10%, #1b2030 0%, var(--bg) 60%);
+    margin: 0; padding: 20px;
+    background: radial-gradient(1200px 600px at 15% -10%, #1b2030 0%, var(--bg) 60%);
     color: var(--text);
     font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   }
-  .wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
-  header { display: flex; align-items: center; gap: 12px; }
-  header h1 { font-size: 18px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  .wrap { max-width: 1040px; margin: 0 auto; display: grid; gap: 14px; }
+  header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 10px currentColor; }
   .dot.on { background: var(--ok); color: var(--ok); }
   .dot.off { background: var(--bad); color: var(--bad); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  .spacer { flex: 1; }
+  button {
+    padding: 8px 14px; border-radius: 10px; border: 1px solid #5b45c9;
+    background: linear-gradient(180deg, #7c5cff, #6647e0); color: #fff; cursor: pointer;
+    font-weight: 600; font-size: 13px;
+  }
+  button:active { transform: translateY(1px); }
+  button.ghost { background: transparent; border-color: var(--line); color: var(--muted); font-weight: 500; }
+  button:disabled { opacity: .55; cursor: default; }
+  a.link { color: var(--muted); font-size: 13px; text-decoration: none; }
+  a.link:hover { color: var(--text); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
   .card {
     background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
-    padding: 14px 16px; min-height: 84px;
+    padding: 12px 14px; min-height: 76px;
   }
-  .card .label { color: var(--muted); font-size: 12px; letter-spacing: .4px; }
-  .card .value { font-size: 20px; font-weight: 600; margin-top: 4px; word-break: break-all; }
+  .card .label { color: var(--muted); font-size: 12px; }
+  .card .value { font-size: 19px; font-weight: 600; margin-top: 2px; word-break: break-all; }
   .card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
-  section h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
-  pre {
-    margin: 0; padding: 12px; background: #0c0e13; border: 1px solid var(--line);
-    border-radius: 10px; overflow: auto; max-height: 240px; color: #c6cede; font-size: 12.5px;
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  section h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600; letter-spacing: .3px; }
+  .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px 18px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+         padding: 8px 10px; background: var(--panel-2); border-radius: 10px; }
+  .row .name { font-size: 13px; }
+  .row .hint { color: var(--muted); font-size: 11.5px; }
+  .row input[type=number], .row select {
+    width: 110px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
+    background: #0c0e13; color: var(--text); outline: none; font-size: 13px;
   }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .row select { width: 120px; }
+  .row input:focus, .row select:focus { border-color: var(--accent); }
+  .switch { position: relative; width: 46px; height: 26px; flex: 0 0 auto; }
+  .switch input { display: none; }
+  .switch span {
+    position: absolute; inset: 0; border-radius: 999px; background: #333a48; cursor: pointer; transition: .18s;
+  }
+  .switch span::after {
+    content: ""; position: absolute; width: 20px; height: 20px; border-radius: 50%;
+    background: #fff; top: 3px; left: 3px; transition: .18s;
+  }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(20px); }
+  .rowline { display: flex; gap: 10px; flex-wrap: wrap; }
   input[type=text] {
     flex: 1 1 320px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
     background: #0c0e13; color: var(--text); outline: none;
   }
   input[type=text]:focus { border-color: var(--accent); }
-  button {
-    padding: 10px 18px; border-radius: 10px; border: 1px solid #5b45c9;
-    background: linear-gradient(180deg, #7c5cff, #6647e0); color: #fff; cursor: pointer;
-    font-weight: 600;
+  pre {
+    margin: 0; padding: 12px; background: #0c0e13; border: 1px solid var(--line);
+    border-radius: 10px; overflow: auto; max-height: 220px; color: #c6cede; font-size: 12.5px;
   }
-  button:active { transform: translateY(1px); }
-  button.ghost { background: transparent; border-color: var(--line); color: var(--muted); }
-  .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--muted); }
   .pill.ok { color: var(--ok); border-color: #1e6b4d; }
   .pill.bad { color: var(--bad); border-color: #6b2033; }
+  .toast {
+    position: fixed; right: 18px; bottom: 18px; padding: 9px 14px; border-radius: 10px;
+    background: #242a36; border: 1px solid var(--line); color: var(--text); font-size: 13px;
+    opacity: 0; transform: translateY(6px); transition: .2s; pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
 </style>
 </head>
 <body>
@@ -69,6 +101,12 @@
     <span id="dot" class="dot"></span>
     <h1>小奶狐 · 我的世界连接器</h1>
     <span id="uptime" class="pill">—</span>
+    <span id="gamepill" class="pill">游戏未开</span>
+    <span class="spacer"></span>
+    <button id="setup">一键推荐配置</button>
+    <button id="reload" class="ghost">重载插件</button>
+    <button id="refresh" class="ghost">刷新</button>
+    <a class="link" href="/plugins">完整配置 →</a>
   </header>
 
   <div class="grid">
@@ -78,24 +116,14 @@
       <div class="sub" id="bridge-sub">127.0.0.1</div>
     </div>
     <div class="card">
-      <div class="label">会话适配器</div>
-      <div class="value" id="adapter">—</div>
-      <div class="sub" id="adapter-sub">mc:gm:&lt;世界&gt;</div>
+      <div class="label">会话</div>
+      <div class="value" id="session">—</div>
+      <div class="sub" id="session-sub">—</div>
     </div>
     <div class="card">
       <div class="label">语音</div>
       <div class="value" id="voice">—</div>
       <div class="sub">TTS / STT 走全局默认模型</div>
-    </div>
-    <div class="card">
-      <div class="label">日志兜底</div>
-      <div class="value" id="logwatch">—</div>
-      <div class="sub" id="logwatch-sub">不装模组也能听</div>
-    </div>
-    <div class="card">
-      <div class="label">指令</div>
-      <div class="value" id="commands">—</div>
-      <div class="sub">白名单 / 不可用</div>
     </div>
     <div class="card">
       <div class="label">上行 / 出站</div>
@@ -105,14 +133,16 @@
   </div>
 
   <section>
-    <h2>让她说一句（会显示在游戏聊天栏，并按配置朗读）</h2>
-    <div class="row">
+    <h2>快速设置（改完自动保存，即时生效）</h2>
+    <div class="settings" id="settings"></div>
+  </section>
+
+  <section>
+    <h2>让她说一句（显示在游戏聊天栏，并按上面设置决定是否朗读）</h2>
+    <div class="rowline">
       <input id="say" type="text" placeholder="比如：主人，天黑了，记得回家点个灯" />
       <button id="send">发到游戏</button>
-      <button id="setup" class="ghost">一键推荐配置</button>
-      <button id="refresh" class="ghost">刷新</button>
     </div>
-    <div class="hint">游戏没开时会先排队，开游戏后由模组取走。</div>
   </section>
 
   <section>
@@ -125,21 +155,125 @@
     <pre id="chat">—</pre>
   </section>
 </div>
+<div class="toast" id="toast"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const API = "/api/plugin/naihu_minecraft";
+let values = {};
+let meta = {};
+let built = false;
+let gameActive = false;
 
-function pill(el, ok, text) {
+function toast(text) {
+  const el = $("toast");
   el.textContent = text;
-  el.className = "pill " + (ok ? "ok" : "bad");
+  el.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove("show"), 1600);
 }
 
-async function refresh() {
+function pill(el, ok, text) {
+  el.className = "pill " + (ok ? "ok" : "bad");
+  el.textContent = text;
+}
+
+async function api(path, options) {
+  const resp = await fetch(API + path, { credentials: "include", cache: "no-store", ...(options || {}) });
+  if (!resp.ok) throw new Error("HTTP " + resp.status);
+  return resp.json();
+}
+
+function buildSettings() {
+  const order = [
+    "enabled", "tts_enabled", "tts_only_in_game", "tts_strip_actions",
+    "session_mode", "mirror_game_turns_only", "mirror_window_seconds",
+    "auto_chat_enabled", "auto_chat_interval_seconds",
+    "command_enabled", "log_watch_enabled",
+  ];
+  const box = $("settings");
+  box.innerHTML = "";
+  order.forEach((key) => {
+    const info = meta[key] || { label: key, type: "switch" };
+    const row = document.createElement("div");
+    row.className = "row";
+    const left = document.createElement("div");
+    left.innerHTML = `<div class="name">${info.label}</div>` +
+      (info.hint ? `<div class="hint">${info.hint}</div>` : "");
+    row.appendChild(left);
+
+    if (info.type === "switch") {
+      const sw = document.createElement("label");
+      sw.className = "switch";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.dataset.key = key;
+      input.addEventListener("change", () => save({ [key]: input.checked }));
+      const span = document.createElement("span");
+      sw.appendChild(input);
+      sw.appendChild(span);
+      row.appendChild(sw);
+    } else if (info.type === "enum") {
+      const select = document.createElement("select");
+      (info.options || []).forEach((opt) => {
+        const o = document.createElement("option");
+        o.value = opt;
+        o.textContent = opt === "merge" ? "并入平时会话" : "游戏独立会话";
+        select.appendChild(o);
+      });
+      select.dataset.key = key;
+      select.addEventListener("change", () => save({ [key]: select.value }));
+      row.appendChild(select);
+    } else {
+      const input = document.createElement("input");
+      input.type = "number";
+      input.dataset.key = key;
+      input.min = info.min || 1;
+      input.max = info.max || 100000;
+      input.addEventListener("change", () => save({ [key]: Number(input.value) }));
+      row.appendChild(input);
+    }
+    box.appendChild(row);
+  });
+  built = true;
+}
+
+function fillSettings() {
+  if (!built) return;
+  document.querySelectorAll("[data-key]").forEach((el) => {
+    const key = el.dataset.key;
+    if (!(key in values)) return;
+    if (el.type === "checkbox") el.checked = !!values[key];
+    else if (el.tagName === "SELECT") el.value = values[key];
+    else if (document.activeElement !== el) el.value = values[key];
+  });
+}
+
+async function save(changes) {
   try {
-    const resp = await fetch(API + "/status", { credentials: "include", cache: "no-store" });
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
-    render(await resp.json());
+    const data = await api("/quick", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ values: changes }),
+    });
+    if (!data.ok) { toast(data.error || "保存失败"); return; }
+    values = data.values || values;
+    fillSettings();
+    toast("已保存：" + Object.keys(changes).join(", "));
+    refreshStatus();
+  } catch (err) {
+    toast("保存失败：" + err);
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const st = await api("/status");
+    renderStatus(st);
+    if (!built) {
+      buildSettings();
+      fillSettings();
+    }
   } catch (err) {
     $("dot").className = "dot off";
     $("bridge").textContent = "未响应";
@@ -147,56 +281,41 @@ async function refresh() {
   }
 }
 
-function render(data) {
-  $("dot").className = "dot " + (data.running ? "on" : "off");
-  $("uptime").textContent = "运行 " + (data.uptime || 0) + "s";
+function renderStatus(st) {
+  $("dot").className = "dot " + (st.running ? "on" : "off");
+  $("uptime").textContent = "运行 " + Math.round(st.uptime || 0) + "s";
+  gameActive = !!st.game_active;
+  $("gamepill").className = "pill " + (gameActive ? "ok" : "bad");
+  $("gamepill").textContent = gameActive ? "游戏在线" : "游戏未开";
 
-  $("bridge").textContent = data.running ? "已监听" : "未启动";
-  $("bridge-sub").textContent = (data.host || "127.0.0.1") + ":" + (data.port || "—");
+  $("bridge").textContent = st.running ? "已监听" : "未启动";
+  $("bridge-sub").textContent = (st.host || "127.0.0.1") + ":" + (st.port || "—");
 
-  $("adapter").textContent = data.adapter_ready ? "就绪" : "缺失";
-  $("adapter-sub").textContent = (data.adapter || "mc") + ":gm:<世界>";
+  $("session").textContent = (st.session_mode === "merge") ? "合并" : "独立";
+  $("session-sub").textContent = st.merge_into || (st.adapter + ":gm:<世界>");
 
-  const tts = data.tts === true ? "TTS 可用" : data.tts === false ? "TTS 不可用" : "TTS 未知";
-  const stt = data.stt === true ? "STT 可用" : data.stt === false ? "STT 不可用" : "STT 未知";
+  const tts = st.tts === true ? "TTS 可用" : st.tts === false ? "TTS 不可用" : "TTS 未知";
+  const stt = st.stt === true ? "STT 可用" : st.stt === false ? "STT 不可用" : "STT 未知";
   $("voice").textContent = tts + " / " + stt;
 
-  const lw = data.logwatch || {};
-  $("logwatch").textContent = lw.running ? "监听中" : "关闭";
-  $("logwatch-sub").textContent = lw.running ? (lw.file || "等待日志") : "在插件配置里开启";
-
-  const commands = data.commands || {};
-  const allow = (commands.allowlist || []).length;
-  $("commands").textContent = commands.enabled ? (commands.mode + " · " + allow + " 条") : "已关闭";
-
-  const stats = data.stats || {};
+  const stats = st.stats || {};
   $("counts").textContent = (stats.ingested || 0) + " / " + (stats.queue_size || 0);
-  $("state").textContent = data.state ? JSON.stringify(data.state, null, 2) : "还没有收到游戏状态（进世界后模组每 5 秒上报一次）";
-  const chat = data.recent_chat || [];
+  $("state").textContent = st.state ? JSON.stringify(st.state, null, 2) : "还没有收到游戏状态（进世界后模组每 5 秒上报一次）";
+  const chat = st.recent_chat || [];
   $("chat").textContent = chat.length
     ? chat.map(([who, what]) => (who ? who + ": " : "") + what).join("\n")
     : "还没有聊天记录";
 }
 
-async function send() {
-  const text = $("say").value.trim();
-  if (!text) return;
-  $("send").disabled = true;
+async function refreshQuick() {
   try {
-    const resp = await fetch(API + "/test_say", {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text })
-    });
-    const data = await resp.json();
-    if (!data.ok) alert(data.error || "发送失败");
-    else $("say").value = "";
+    const data = await api("/quick");
+    values = data.values || {};
+    meta = data.meta || {};
+    if (!built) buildSettings();
+    fillSettings();
   } catch (err) {
-    alert("发送失败：" + err);
-  } finally {
-    $("send").disabled = false;
-    refresh();
+    // 忽略：面板仍可看状态
   }
 }
 
@@ -204,28 +323,59 @@ async function applySetup() {
   const button = $("setup");
   button.disabled = true;
   try {
-    const resp = await fetch(API + "/setup", { method: "POST", credentials: "include" });
-    const data = await resp.json();
-    if (!data.ok) {
-      alert("应用失败：" + (data.error || "未知错误"));
-      return;
-    }
+    const data = await api("/setup", { method: "POST" });
+    if (!data.ok) { toast("应用失败：" + (data.error || "未知错误")); return; }
     await fetch("/api/plugins/naihu_minecraft/reload", { method: "POST", credentials: "include" });
-    alert("已应用推荐配置并重载插件。\n语音/合并会话/主动说话/日志兜底都已打开。");
-    refresh();
+    toast("已应用推荐配置并重载插件");
+    await refreshQuick();
+    refreshStatus();
   } catch (err) {
-    alert("应用失败：" + err);
+    toast("应用失败：" + err);
   } finally {
     button.disabled = false;
   }
 }
 
+async function reloadPlugin() {
+  try {
+    await fetch("/api/plugins/naihu_minecraft/reload", { method: "POST", credentials: "include" });
+    toast("插件已重载");
+    await refreshQuick();
+    refreshStatus();
+  } catch (err) {
+    toast("重载失败：" + err);
+  }
+}
+
+async function sendSay() {
+  const text = $("say").value.trim();
+  if (!text) return;
+  $("send").disabled = true;
+  try {
+    const data = await api("/test_say", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!data.ok) toast(data.error || "发送失败");
+    else { $("say").value = ""; toast("已放入游戏队列"); }
+  } catch (err) {
+    toast("发送失败：" + err);
+  } finally {
+    $("send").disabled = false;
+    refreshStatus();
+  }
+}
+
 $("setup").addEventListener("click", applySetup);
-$("send").addEventListener("click", send);
-$("say").addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
-$("refresh").addEventListener("click", refresh);
-refresh();
-setInterval(refresh, 3000);
+$("reload").addEventListener("click", reloadPlugin);
+$("refresh").addEventListener("click", () => { refreshQuick(); refreshStatus(); });
+$("send").addEventListener("click", sendSay);
+$("say").addEventListener("keydown", (e) => { if (e.key === "Enter") sendSay(); });
+
+refreshQuick().then(() => refreshStatus());
+setInterval(refreshStatus, 3000);
+setInterval(refreshQuick, 8000);
 </script>
 </body>
 </html>
