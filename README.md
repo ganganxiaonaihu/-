@@ -1,11 +1,11 @@
-# 我的世界 · KiraAI 连接器（kira_mc）
+# 小奶狐 · 我的世界连接器（naihu_minecraft）
 
 > 新手请先看 **[安装教程.md](安装教程.md)**（纯文字、按步骤走）。
 
 把 Minecraft 接进 KiraAI：**聊天框打 `#` + 一句话就能找她，她的回复同时“说话 + 显示文字”**；
 她也会听见你在游戏里的正常聊天，并能通过日志兜底在**任何 MC 版本**上工作。
 
-- 插件 ID：`kira_mc`（当前 1.4.0）
+- 插件 ID：`naihu_minecraft`（当前 1.4.0）
 - 适配器平台：`minecraft`（实例名默认 `mc`，会话键 `mc:gm:<世界>`）
 - 本地桥：`http://127.0.0.1:18765`（可改）
 - 语音：**一律使用「模型配置」里的全局默认 TTS / STT**，本插件不单独选模型
@@ -16,7 +16,7 @@
 2. 把 `mods/kiramc-forge-1.20.1-1.2.0.jar` 复制到游戏的 `mods/` 目录（聊天栏显示 + 指令执行 + 按住 V 说话）。
 3. 进游戏，聊天框打 `#天黑了，我要回家吗` 就能找她；她回你时文字和语音一起。
 
-懒得逐项调？点「我的世界」页面上的 **一键推荐配置**（或 `POST /api/plugin/kira_mc/setup`）：
+懒得逐项调？点「我的世界」页面上的 **一键推荐配置**（或 `POST /api/plugin/naihu_minecraft/setup`）：
 自动打开语音、合并会话、主动说话、日志兜底，并自动探测 `.minecraft` 日志路径。
 
 ## 怎么跟她说话（四种入口）
@@ -60,7 +60,7 @@
 
 ### 1) 插件（KiraAI 侧）
 
-把整个 `kira_mc` 目录放到 `<KiraAI>/data/plugins/kira_mc/`，在 WebUI 插件页启用。
+把整个 `naihu_minecraft` 目录放到 `<KiraAI>/data/plugins/naihu_minecraft/`，在 WebUI 插件页启用。
 首次加载会自动创建一个名为 `mc` 的 `minecraft` 适配器实例；失败的话在「适配器」页手动创建
 （platform=`minecraft`，name=`mc`）。
 
@@ -193,7 +193,7 @@
 | 玩家状态快照 | 4 个 | 只留最近几个人 |
 | 日志监听缓冲 | 256 KiB；单行 >8 KiB 直接跳过 | 防止无换行日志吃内存 |
 | TTS 音频文件 | 最近 8 个 | 被挤出的立即删盘 |
-| 录音原件 | 识别完即删，目录最多留 10 个 | `plugin_data/kira_mc/inbox` |
+| 录音原件 | 识别完即删，目录最多留 10 个 | `plugin_data/naihu_minecraft/inbox` |
 | 上下文注入 | 最多 6 行 × 80 字 | 只在你游戏在线时注入 |
 
 压测（`tools/bench_memory.py`）：投喂 2 万条消息后，`BridgeState` 只占 **134.9 KiB**，
@@ -235,7 +235,7 @@
 ### 1.4.0
 - 新增 `mc_run_command` 工具：她可以代你执行原版指令，走数据包不占用聊天输入框。
 - 指令三重闸门：白名单/黑名单/每分钟限流；模组侧 `commands_enabled` + 每分钟上限二次校验。
-- 新增「一键推荐配置」：页面按钮 / `POST /api/plugin/kira_mc/setup`，并自动探测 `.minecraft` 日志路径
+- 新增「一键推荐配置」：页面按钮 / `POST /api/plugin/naihu_minecraft/setup`，并自动探测 `.minecraft` 日志路径
   （%APPDATA%、用户目录、各盘符两层内的 .minecraft）。
 - 配置收敛：新增「快速上手」段；高级项（会话/主动说话/聊天/日志）默认折叠；日志兜底默认开启。
 - 模组 1.2.0：新增 `command` 通道（`m_246979_` 无签名指令包，失败回退 `m_246623_`），

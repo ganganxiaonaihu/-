@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>我的世界 · KiraAI 连接器</title>
+<title>小奶狐 · 我的世界连接器</title>
 <style>
   :root {
     color-scheme: dark;
@@ -67,7 +67,7 @@
 <div class="wrap">
   <header>
     <span id="dot" class="dot"></span>
-    <h1>我的世界 · KiraAI 连接器</h1>
+    <h1>小奶狐 · 我的世界连接器</h1>
     <span id="uptime" class="pill">—</span>
   </header>
 
@@ -128,7 +128,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-const API = "/api/plugin/kira_mc";
+const API = "/api/plugin/naihu_minecraft";
 
 function pill(el, ok, text) {
   el.textContent = text;
@@ -210,7 +210,7 @@ async function applySetup() {
       alert("应用失败：" + (data.error || "未知错误"));
       return;
     }
-    await fetch("/api/plugins/kira_mc/reload", { method: "POST", credentials: "include" });
+    await fetch("/api/plugins/naihu_minecraft/reload", { method: "POST", credentials: "include" });
     alert("已应用推荐配置并重载插件。\n语音/合并会话/主动说话/日志兜底都已打开。");
     refresh();
   } catch (err) {

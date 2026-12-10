@@ -41,7 +41,7 @@ except ImportError:  # 单文件方式加载（自测/热重载工具）
     import logwatch  # type: ignore
     import voice  # type: ignore
 
-PLUGIN_ID = "kira_mc"
+PLUGIN_ID = "naihu_minecraft"
 ADAPTER_PLATFORM = "minecraft"
 DEFAULT_ADAPTER_NAME = "mc"
 
@@ -52,7 +52,7 @@ DEFAULT_AUTO_PROMPT = (
 )
 SECTIONS = ("section_basic", "section_chat", "section_voice", "section_sources", "section_session", "section_auto", "section_command", "section_quick")
 
-_TAG = "[kira-mc]"
+_TAG = "[naihu-mc]"
 
 
 class KiraMcPlugin(BasePlugin):

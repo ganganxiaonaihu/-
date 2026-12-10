@@ -1,9 +1,9 @@
 {
-  "plugin_id": "kira_mc",
-  "display_name": "我的世界 · KiraAI 连接器",
-  "version": "1.4.0",
+  "plugin_id": "naihu_minecraft",
+  "display_name": "小奶狐 · 我的世界连接器",
+  "version": "1.5.0",
   "author": "kira_mc",
-  "description": "把 Minecraft 接进 KiraAI：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版指令（走数据包，不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。",
+  "description": "小奶狐的 Minecraft 连接器：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版指令（不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。",
   "repo": "https://github.com/ganganxiaonaihu/-",
   "tags": [
     "minecraft",
@@ -16,12 +16,12 @@
   ],
   "locales": {
     "zh": {
-      "display_name": "我的世界 · KiraAI 连接器",
-      "description": "把 Minecraft 接进 KiraAI：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版指令（走数据包，不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。"
+      "display_name": "小奶狐 · 我的世界连接器",
+      "description": "小奶狐的 Minecraft 连接器：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版指令（不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。"
     },
     "en": {
-      "display_name": "Minecraft Bridge",
-      "description": "Type # plus your message in the Minecraft chat box to reach her; replies are shown in the chat HUD and spoken with the default TTS; hold V to talk; log watching works without the mod."
+      "display_name": "Naihu · Minecraft Bridge",
+      "description": "Naihu's Minecraft bridge: type # in chat to reach her; replies appear in the HUD and are spoken with the default TTS; she can also run vanilla commands for you (via packets, without touching your chat box) and you can hold V to talk; log watching works without the mod."
     }
   },
   "icon": "icon.png"

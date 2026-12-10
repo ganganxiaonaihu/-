@@ -1,14 +1,14 @@
 {
   "name": "minecraft",
-  "display_name": "我的世界",
-  "description": "KiraAI 与 Minecraft 客户端通信的会话适配器（由 kira_mc 插件提供）",
+  "display_name": "小奶狐 · 我的世界",
+  "description": "KiraAI 与 Minecraft 客户端通信的会话适配器（由 naihu_minecraft 插件提供）",
   "version": "1.0.0",
   "author": "kira_mc",
   "repo": null,
   "locales": {
     "zh": {
-      "display_name": "我的世界",
-      "description": "KiraAI 与 Minecraft 客户端通信的会话适配器（由 kira_mc 插件提供）"
+      "display_name": "小奶狐 · 我的世界",
+      "description": "KiraAI 与 Minecraft 客户端通信的会话适配器（由 naihu_minecraft 插件提供）"
     },
     "en": {
       "display_name": "Minecraft",
