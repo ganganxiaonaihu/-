@@ -244,6 +244,12 @@
         "type": "integer",
         "default": 120,
         "hint": "多久内有游戏动静算在线"
+      },
+      "mirror_game_turns_only": {
+        "name": "只回传游戏触发的回复",
+        "type": "switch",
+        "default": true,
+        "hint": "开着：手机上发的话她的回复不会跑到电脑上朗读/刷聊天栏；关掉则整个会话都镜像"
       }
     }
   },

@@ -996,6 +996,30 @@ class KiraMcPlugin(BasePlugin):
         except Exception:  # noqa: BLE001
             logger.debug("%s 注入游戏状态失败", _TAG, exc_info=True)
 
+    @staticmethod
+    def _batch_from_game(event) -> bool:
+        """这一轮是不是由游戏消息触发的（#、语音、日志兜底）。
+
+        合并会话里手机和游戏共用一条会话，只有游戏触发的回合才应该镜像回游戏/朗读。
+        游戏入站消息在 KiraIMMessage.extra 里带有 source=kira_mc / merged_from=minecraft。
+        """
+        messages = getattr(event, "messages", None) or ()
+        try:
+            for message in messages:
+                extra = getattr(message, "extra", None) or {}
+                if not isinstance(extra, dict):
+                    continue
+                if extra.get("source") == "kira_mc" or extra.get("merged_from") == "minecraft":
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        single = getattr(event, "message", None)
+        extra = getattr(single, "extra", None) if single is not None else None
+        if isinstance(extra, dict):
+            if extra.get("source") == "kira_mc" or extra.get("merged_from") == "minecraft":
+                return True
+        return False
+
     # ------------------------------------------------------------------ 合并模式回传
     @on.message_sent(priority=Priority.LOW)
     async def mirror_reply_to_game(self, event, chain, result, *_):
@@ -1013,6 +1037,8 @@ class KiraMcPlugin(BasePlugin):
             if sid != self._merge_sid:
                 return
             if not self._game_active():
+                return
+            if self._cfg_bool("mirror_game_turns_only", True) and not self._batch_from_game(event):
                 return
             text = self._chain_text(chain)
             if not text:
