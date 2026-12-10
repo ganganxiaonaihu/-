@@ -135,7 +135,7 @@ public final class ChatHook {
             }
             String command = rest.toLowerCase();
             if (command.equals("help")) {
-                show("§7" + trigger + "<话> 和她说 · status 连接状态 · reconnect 重连 · voice 开始/结束录音");
+                show("§7" + trigger + "<话> 和她说 · status 连接状态 · reconnect 重连 · voice 录音 · mic 看麦克风");
                 return;
             }
             if (command.equals("status")) {
@@ -146,6 +146,11 @@ public final class ChatHook {
                 bridge.stop();
                 bridge.start();
                 show("§d[Kira] 正在重连…");
+                return;
+            }
+            if (command.equals("mic")) {
+                VoiceCapture capture = voice;
+                show("§7[Kira] 麦克风：" + (capture == null ? "语音模块不可用" : capture.describeMic()));
                 return;
             }
             if (command.equals("voice")) {

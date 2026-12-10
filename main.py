@@ -712,23 +712,41 @@ class KiraMcPlugin(BasePlugin):
 
         player = str(player or "").strip() or self._player_name()
         target = (self._data_dir or Path(tempfile.gettempdir())) / "inbox"
-        path = voice.save_bytes(
-            str(target / f"{int(time.time() * 1000)}_{player}.wav"), wav
+        stamp = int(time.time() * 1000)
+        stats = voice.wav_stats(wav)
+        logger.info(
+            "%s 收到语音（%s）：%.1f 秒，峰值 %s，RMS %s",
+            _TAG, player, stats.get("seconds", 0.0), stats.get("peak", 0), stats.get("rms", 0.0),
         )
+        payload = wav
+        gain = 1.0
+        if self._cfg_bool("stt_auto_amplify", True) and stats.get("ok"):
+            peak = int(stats.get("peak") or 0)
+            if 0 < peak < 4000:  # 明显偏小：正常说话峰值通常上万
+                payload, gain = voice.amplify_wav(wav)
+                if gain > 1.0:
+                    logger.info("%s 音量偏低，自动放大 %.1fx 后再识别", _TAG, gain)
+        path = voice.save_bytes(str(target / f"{stamp}_{player}.wav"), payload)
         try:
             client = self.ctx.provider_mgr.get_default_stt()
             transcript = await speech_to_text(client, Record(path, mime="audio/wav"))
+            transcript = (transcript or "").strip()
+            if not transcript and gain > 1.0:
+                original = voice.save_bytes(str(target / f"{stamp}_{player}_orig.wav"), wav)
+                logger.info("%s 增益后仍为空，用原音重试一次", _TAG)
+                transcript = (await speech_to_text(
+                    client, Record(original, mime="audio/wav")
+                ) or "").strip()
         except Exception as exc:  # noqa: BLE001
             logger.warning("%s 语音识别失败：%s", _TAG, exc)
+            self._prune_inbox(target, keep=5)
             raise
-        transcript = (transcript or "").strip()
-        try:
-            await asyncio.to_thread(os.unlink, path)
-        except OSError:
-            pass
-        except Exception:  # noqa: BLE001
-            pass
-        self._prune_inbox(target)
+        if not transcript:
+            logger.warning(
+                "%s 语音识别结果为空（峰值 %s，时长 %.1fs），可能没录到声音或麦克风太小",
+                _TAG, stats.get("peak", 0), stats.get("seconds", 0.0),
+            )
+        self._prune_inbox(target, keep=5)
         if transcript:
             logger.info("%s 语音识别结果（%s）：%s", _TAG, player, transcript[:80])
             await self._on_chat({

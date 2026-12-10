@@ -131,6 +131,12 @@
         "type": "switch",
         "default": true,
         "hint": "游戏没开时，手机聊天的回复不会在电脑上出声（推荐开）"
+      },
+      "stt_auto_amplify": {
+        "name": "录音太小自动放大",
+        "type": "switch",
+        "default": true,
+        "hint": "麦克风声音偏小时自动增益后再识别（峰值低于约 1/8 时触发）"
       }
     }
   },

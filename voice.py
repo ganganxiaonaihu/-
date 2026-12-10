@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ctypes
 import io
+import math
+import struct
 import logging
 import os
 import re
@@ -395,15 +397,81 @@ class SpeechBuffer:
         return text
 
 
+def wav_stats(data: bytes) -> dict:
+    """统计 16bit PCM WAV 的音量：峰值、RMS、时长（用于判断麦克风是不是没录到）。"""
+    result = {"ok": False, "seconds": 0.0, "peak": 0, "rms": 0.0, "channels": 0, "sample_rate": 0}
+    info = wav_info(data)
+    if not info.get("ok"):
+        return result
+    result.update(channels=info["channels"], sample_rate=info["sample_rate"])
+    try:
+        with wave.open(io.BytesIO(bytes(data)), "rb") as handle:
+            frames = handle.readframes(handle.getnframes())
+            width = handle.getsampwidth()
+    except Exception:  # noqa: BLE001
+        return result
+    if width != 2 or not frames:
+        result["ok"] = True
+        return result
+    total = len(frames) // 2
+    peak = 0
+    acc = 0
+    unpack = struct.unpack
+    for index in range(0, total, 4096):
+        chunk = frames[index * 2:(index + 4096) * 2]
+        for sample in unpack("<%dh" % (len(chunk) // 2), chunk):
+            value = abs(sample)
+            if value > peak:
+                peak = value
+            acc += sample * sample
+    result.update(
+        ok=True,
+        seconds=round(total / float(info["channels"] * info["sample_rate"]), 3),
+        peak=peak,
+        rms=round(math.sqrt(acc / total), 1) if total else 0.0,
+    )
+    return result
+
+
+def amplify_wav(data: bytes, target_peak: float = 0.8, max_gain: float = 8.0) -> tuple[bytes, float]:
+    """把 16bit PCM WAV 按峰值放大（最多 max_gain 倍），返回 (新 wav, 实际增益)。"""
+    info = wav_info(data)
+    stats = wav_stats(data)
+    peak = int(stats.get("peak") or 0)
+    if not info.get("ok") or peak <= 0:
+        return data, 1.0
+    gain = min(max_gain, (target_peak * 32767.0) / peak)
+    if gain <= 1.05:
+        return data, 1.0
+    try:
+        with wave.open(io.BytesIO(bytes(data)), "rb") as handle:
+            params = handle.getparams()
+            frames = handle.readframes(handle.getnframes())
+        samples = struct.unpack("<%dh" % (len(frames) // 2), frames)
+        boosted = []
+        for sample in samples:
+            value = int(sample * gain)
+            boosted.append(32767 if value > 32767 else (-32768 if value < -32768 else value))
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as out:
+            out.setparams(params)
+            out.writeframes(struct.pack("<%dh" % len(boosted), *boosted))
+        return buffer.getvalue(), round(gain, 2)
+    except Exception:  # noqa: BLE001
+        return data, 1.0
+
+
 __all__ = [
     "clean_for_speech",
     "SpeechBuffer",
     "wait_until_done",
+    "amplify_wav",
     "is_wav",
     "play_audio",
     "save_bytes",
     "set_logger",
     "split_sentences",
     "stop_audio",
+    "wav_stats",
     "wav_info",
 ]

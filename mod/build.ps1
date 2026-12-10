@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$McVersion = "1.20.1",
     [switch]$Test,
     [switch]$Install,
@@ -46,7 +46,7 @@ $VersionMap = @{
         Res      = "v1_20_1"
         ExtraCp  = @()
         ModsDir  = ""
-        Artifact = "kiramc-forge-1.20.1-1.2.0.jar"
+        Artifact = "kiramc-forge-1.20.1-1.2.1.jar"
     }
 }
 
@@ -102,7 +102,7 @@ Write-Host ("sha256: " + $hash)
 
 if ($Install) {
     $modsDir = if ($ModsDir) { $ModsDir } else { $target.ModsDir }
-    if (-not $modsDir) { throw "pass -ModsDir \"<game>\\.minecraft\\versions\\<ver>\\mods\" for -Install" }
+    if (-not $modsDir) { throw 'pass -ModsDir "<game>\.minecraft\versions\<ver>\mods" for -Install' }
     if (-not (Test-Path $modsDir)) { New-Item -ItemType Directory -Path $modsDir -Force | Out-Null }
     $dest = Join-Path $modsDir $target.Artifact
     Copy-Item -Path $artifact -Destination $dest -Force

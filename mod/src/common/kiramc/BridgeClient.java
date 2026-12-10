@@ -18,8 +18,8 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.logging.Level;
-import java.util.logging.Logger;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * 与 KiraAI 的 kira_mc 插件通信的 HTTP 客户端。
@@ -36,7 +36,7 @@ public final class BridgeClient {
         void onMessage(String text, String style, String kind);
     }
 
-    private static final Logger LOG = Logger.getLogger("kiramc");
+    private static final Logger LOG = LogManager.getLogger("kiramc");
     private static final AtomicLong THREAD_SEQ = new AtomicLong();
 
     private final BridgeConfig config;
@@ -338,7 +338,7 @@ public final class BridgeClient {
         connected = false;
         lastError = message;
         if (changed && config.debug) {
-            LOG.log(Level.INFO, "[kiramc] 连接中断，自动重试中 (" + message + ")");
+            LOG.info("[kiramc] 连接中断，自动重试中 ({})", message);
         }
     }
 

@@ -14,7 +14,8 @@ import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.minecraftforge.fml.loading.FMLPaths;
 
 import java.nio.file.Path;
-import java.util.logging.Logger;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * Forge 1.20.1 客户端入口：装配 bridge、聊天钩子、语音与心跳。
@@ -26,7 +27,7 @@ import java.util.logging.Logger;
 public final class KiraMCMod {
 
     public static final String MODID = "kiramc";
-    private static final Logger LOG = Logger.getLogger("kiramc");
+    private static final Logger LOG = LogManager.getLogger("kiramc");
 
     private final BridgeConfig config;
     private final BridgeClient bridge;
