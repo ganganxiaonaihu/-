@@ -86,7 +86,7 @@ class KiraMcPlugin(BasePlugin):
         self._recent_events = deque(maxlen=8)
         self._last_world = ""
         self._auto_next_ts = 0.0
-        self._suppress_app_until = 0.0
+        self._game_turns: dict[str, float] = {}
         self._wrapped_cap = None
         self._event_cooldowns: dict[str, float] = {}
         self._last_proactive_event = 0.0
@@ -1072,7 +1072,7 @@ class KiraMcPlugin(BasePlugin):
                 return
             game_turn = self._batch_from_game(event) and self._game_active()
             if game_turn:
-                self._suppress_app_until = time.time() + 120.0
+                self._game_turns[sid] = time.time() + 180.0
             recent_game = bool(self._last_game_inbound_ts) and (time.time() - self._last_game_inbound_ts) < 180
             if game_turn or recent_game:
                 lines.append(
@@ -1122,6 +1122,21 @@ class KiraMcPlugin(BasePlugin):
         "hunger": 600.0,
     }
 
+    def _is_game_reply(self, adapter_name: str, target_id) -> bool:
+        """这条发送是否属于某个“游戏中”的会话（只拦这一条）。"""
+        now = time.time()
+        target = str(target_id)
+        for sid, expire in list(self._game_turns.items()):
+            if expire < now:
+                self._game_turns.pop(sid, None)
+                continue
+            parts = sid.split(":", 2)
+            if len(parts) != 3:
+                continue
+            if parts[0] == adapter_name and str(parts[2]) == target:
+                return True
+        return False
+
     def _mod_connected(self) -> bool:
         """模组 60 秒内还轮询过 = 游戏确实开着（比 120 秒宽限更准）。"""
         state = self._state
@@ -1145,16 +1160,17 @@ class KiraMcPlugin(BasePlugin):
                 return
             orig_direct = cap.send_direct_message
             orig_group = cap.send_group_message
+            adapter_name = str(getattr(adapter.info, "name", "") or "")
 
             async def send_direct(user_id, message):
-                if time.time() < self._suppress_app_until and self._mod_connected():
-                    logger.info("%s 游戏回合：拦截一条发往 App 的回复", _TAG)
+                if self._mod_connected() and self._is_game_reply(adapter_name, user_id):
+                    logger.info("%s 游戏回合：拦截一条发往 App 的回复（会话 %s）", _TAG, user_id)
                     return KiraIMSentResult()
                 return await orig_direct(user_id, message)
 
             async def send_group(group_id, message):
-                if time.time() < self._suppress_app_until and self._mod_connected():
-                    logger.info("%s 游戏回合：拦截一条发往 App 的回复", _TAG)
+                if self._mod_connected() and self._is_game_reply(adapter_name, group_id):
+                    logger.info("%s 游戏回合：拦截一条发往 App 的回复（群 %s）", _TAG, group_id)
                     return KiraIMSentResult()
                 return await orig_group(group_id, message)
 
@@ -1306,7 +1322,7 @@ class KiraMcPlugin(BasePlugin):
             sid = str(getattr(session, "sid", "") or "")
             if not sid:
                 return
-            self._suppress_app_until = 0.0
+            self._game_turns.pop(sid, None)
             if sid in self._speech_buffers:
                 self._flush_speech(sid)
         except Exception:  # noqa: BLE001
