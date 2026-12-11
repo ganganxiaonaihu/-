@@ -367,6 +367,37 @@
             "hint": "没有模组时，日志最近多少秒内有新行仍算游戏开着。"
           }
         }
+      },
+      "mc_think_enabled": {
+        "type": "switch",
+        "default": true,
+        "name": "启用游戏思考模型切换",
+        "hint": "MC 在线时切换到下面所选模型和思考档位；关闭后始终用默认模型。",
+        "locales": {
+          "zh": {
+            "name": "启用游戏思考模型切换",
+            "hint": "MC 在线时切换到下面所选模型和思考档位；关闭后始终用默认模型。"
+          }
+        }
+      },
+      "mc_think_effort": {
+        "type": "string",
+        "default": "high",
+        "name": "思考档位",
+        "options": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "max"
+        ],
+        "hint": "MC 在线时给所选模型套用的思考强度；none=关闭思考。",
+        "locales": {
+          "zh": {
+            "name": "思考档位",
+            "hint": "MC 在线时给所选模型套用的思考强度；none=关闭思考。"
+          }
+        }
       }
     }
   },

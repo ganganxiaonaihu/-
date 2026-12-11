@@ -91,6 +91,7 @@ class KiraMcPlugin(BasePlugin):
         self._event_cooldowns: dict[str, float] = {}
         self._last_proactive_event = 0.0
         self._model_ref = "__unset__"
+        self._think_effort_applied = None
 
     # ------------------------------------------------------------------ 配置
     def _cfg_get(self, key, default=None):
@@ -1148,23 +1149,125 @@ class KiraMcPlugin(BasePlugin):
         except Exception:  # noqa: BLE001
             return False
 
-    async def _sync_game_model(self) -> None:
-        """MC 打开时把合并会话切到思考模型；关闭后恢复默认（清空会话覆盖）。"""
-        ref = self._cfg_str("mc_think_model", "").strip()
-        if not ref or not self._merge_sid:
-            return
-        want = ref if self._game_running() else None
-        if want == self._model_ref:
+    def _think_backup_path(self):
+        try:
+            base = self.ctx.get_plugin_data_dir()
+        except Exception:
+            base = None
+        if base is None:
+            return None
+        return base / "think_model_backup.json"
+
+    def _read_think_backup(self):
+        path = self._think_backup_path()
+        if path is None or not path.exists():
+            return None
+        try:
+            import json as _json
+            return _json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+
+    def _write_think_backup(self, data):
+        path = self._think_backup_path()
+        if path is None:
             return
         try:
-            await self.ctx.session_mgr.update_session(self._merge_sid, llm_model=want)
-            self._model_ref = want
-            logger.info(
-                "%s 会话模型已切换：%s", _TAG,
-                (want or "默认"),
-            )
-        except Exception:  # noqa: BLE001
-            logger.warning("%s 切换会话模型失败", _TAG, exc_info=True)
+            import json as _json
+            if data is None:
+                if path.exists():
+                    path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(_json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            logger.debug("%s 保存思考模型备份失败", _TAG, exc_info=True)
+
+    def _apply_think_profile(self, ref: str, effort: str) -> bool:
+        """把所选模型临时改成指定思考档位，并记录原始配置用于恢复。"""
+        try:
+            pid, mid = ref.split(":", 1)
+        except ValueError:
+            return False
+        providers = self.ctx.config.get("providers", {}) or {}
+        entry = ((providers.get(pid) or {}).get("model_config") or {}).get("llm", {}).get(mid)
+        if not isinstance(entry, dict):
+            logger.warning("%s 找不到思考模型配置：%s", _TAG, ref)
+            return False
+        current = entry.get("config") or {}
+        backup = self._read_think_backup()
+        if backup is None:
+            self._write_think_backup({"ref": ref, "config": current})
+        import copy as _copy
+        cfg = _copy.deepcopy(current)
+        advanced = cfg.get("section_advanced")
+        if not isinstance(advanced, dict):
+            advanced = {}
+        extra = advanced.get("extra_body")
+        if not isinstance(extra, dict):
+            extra = {}
+        effort = (effort or "high").strip().lower()
+        if effort in ("", "none", "off", "disabled", "0"):
+            extra["thinking"] = {"type": "disabled"}
+            extra.pop("reasoning_effort", None)
+        else:
+            extra["thinking"] = {"type": "enabled"}
+            extra["reasoning_effort"] = effort
+        advanced["extra_body"] = extra
+        cfg["section_advanced"] = advanced
+        ok = self.ctx.provider_mgr.update_model(pid, "llm", mid, config=cfg)
+        if ok:
+            logger.info("%s 思考模型 %s 档位已设为 %s", _TAG, ref, effort or "none")
+        return bool(ok)
+
+    def _restore_think_profile(self) -> None:
+        backup = self._read_think_backup()
+        if not backup:
+            return
+        try:
+            ref = str(backup.get("ref") or "")
+            pid, mid = ref.split(":", 1)
+            cfg = backup.get("config") or {}
+            if self.ctx.provider_mgr.update_model(pid, "llm", mid, config=cfg):
+                logger.info("%s 思考模型配置已恢复", _TAG)
+        except Exception:
+            logger.warning("%s 恢复思考模型配置失败", _TAG, exc_info=True)
+        self._write_think_backup(None)
+
+    async def _sync_game_model(self) -> None:
+        """MC 打开时切到所选模型并套用思考档位；关闭后恢复默认与原始配置。"""
+        if not self._merge_sid:
+            return
+        enabled = self._cfg_bool("mc_think_enabled", True)
+        ref = self._cfg_str("mc_think_model", "").strip() if enabled else ""
+        effort = self._cfg_str("mc_think_effort", "high").strip().lower()
+        running = self._game_running()
+        want = ref if (running and ref) else None
+        if want:
+            if self._model_ref == want and self._think_effort_applied == effort:
+                return
+            if self._model_ref != want or self._think_effort_applied != effort:
+                self._restore_think_profile()
+                if not self._apply_think_profile(want, effort):
+                    return
+                self._think_effort_applied = effort
+            try:
+                await self.ctx.session_mgr.update_session(self._merge_sid, llm_model=want)
+                self._model_ref = want
+                logger.info("%s 会话模型已切换：%s（思考 %s）", _TAG, want, effort)
+            except Exception:  # noqa: BLE001
+                logger.warning("%s 切换会话模型失败", _TAG, exc_info=True)
+            return
+        # 关闭游戏或禁用：清空会话覆盖并恢复原始模型配置
+        self._restore_think_profile()
+        self._think_effort_applied = None
+        if self._model_ref not in ("__unset__", None):
+            try:
+                await self.ctx.session_mgr.update_session(self._merge_sid, llm_model=None)
+                logger.info("%s 会话模型已恢复：默认", _TAG)
+            except Exception:  # noqa: BLE001
+                logger.warning("%s 恢复会话模型失败", _TAG, exc_info=True)
+        self._model_ref = None
 
     def _minecraft_process_running(self) -> bool:
         """通过进程命令行确认 Minecraft 客户端是否真的开着。"""
