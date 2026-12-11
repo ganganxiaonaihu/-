@@ -21,7 +21,7 @@
 把 Minecraft 接进 KiraAI：**聊天框打 `#` + 一句话就能找她，她的回复同时“说话 + 显示文字”**；
 她也会听见你在游戏里的正常聊天，并能通过日志兜底在**任何 MC 版本**上工作。
 
-- 插件 ID：`naihu_minecraft`（当前 1.9.2）
+- 插件 ID：`naihu_minecraft`（当前 1.8.5）
 - 适配器平台：`minecraft`（实例名默认 `mc`，会话键 `mc:gm:<世界>`）
 - 本地桥：`http://127.0.0.1:18765`（可改）
 - 语音：**一律使用「模型配置」里的全局默认 TTS / STT**，本插件不单独选模型
@@ -148,10 +148,24 @@
 | `auto_chat_jitter_percent` | 20 | 间隔上下随机浮动，0 = 严格定时 |
 | `auto_chat_only_in_game` | 开 | 只在你玩 MC 时主动找你；关掉则随时 |
 | `auto_chat_prompt` | 内置一句 | 触发时塞给她的提示，越长越费上下文 |
+| `auto_chat_quiet_start_hour` / `auto_chat_quiet_end_hour` | 23 / 8 | 夜间静默时段，期间不主动说话（直接找她仍会回） |
 
 规则：刚聊过（默认间隔的一半内）不会抢话；她刚说过（15 秒内）也不会；
 触发后走一次正常回合——回复进同一个会话，你在游戏里时镜像到聊天栏并朗读。
 **间隔太短会明显增加 API 消耗**，建议 3-10 分钟。
+
+## 游戏模型与思考档位
+
+MC 开着时插件可以把统一会话临时切到另一个模型，并按需开启思考：
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `mc_think_enabled` | 开 | 关闭后始终使用默认模型 |
+| `mc_think_model` | 空 | 任意已配置的 LLM；留空不切换 |
+| `mc_think_effort` | high | `none`=关思考；`low`/`medium`/`high`/`max` 为思考强度 |
+
+进入游戏时插件会临时修改所选模型的思考配置并切换会话；退出后自动恢复模型原配置和默认会话模型。
+原始配置备份在插件数据目录的 `think_model_backup.json`。
 
 ## 配置项（插件）
 
@@ -181,8 +195,14 @@
 | command | `command_allowlist` | 20 条常用指令 | 白名单（不带 `/`） |
 | command | `command_denylist` | op、ban、stop 等 | 永远禁止 |
 | command | `command_max_per_minute` | 6 | 每分钟上限 |
-| session | `session_mode` | merge | merge=并入统一会话；own=独立 `mc:gm:<世界>` |
-| session | `merge_into` | 空 | 留空自动选最近活跃私聊，或手写 SID |
+| session | `session_mode` | merge | merge=并入现有会话；own_auto=每个世界新建；own_fixed=固定 own_session_id |
+| session | `merge_into` | 空 | merge 模式的目标 SID；建议固定填写，避免自动漂移 |
+| session | `own_session_id` | 空 | own_fixed 的固定会话，如 `mc:gm:main`；留空回退 own_auto |
+| auto | `mc_think_enabled` | true | MC 在线时是否切换模型 |
+| auto | `mc_think_model` | 空 | 切换到哪个 LLM（任意已配置模型） |
+| auto | `mc_think_effort` | high | 思考档位：none / low / medium / high / max |
+| auto | `mod_connected_seconds` | 15 | 模组多久没轮询算 MC 关闭 |
+| auto | `game_running_window_seconds` | 20 | 无模组时日志兜底窗口 |
 | session | `mirror_reply_to_game` | true | 合并模式下把她的话回传游戏（仅在你游戏在线时） |
 | session | `mirror_window_seconds` | 120 | 多久内有游戏动静算“在线” |
 
@@ -250,23 +270,9 @@
 
 ## 变更记录
 
-### 1.9.2
-- 会话模式更明确：`merge`（并入现有会话）、`own_auto`（每个世界自动新建 `mc:gm:<世界>`）、`own_fixed`（固定使用 `own_session_id`）。
-- 新增 `own_session_id`：固定会话时不再随世界/启动新建；留空自动回退 own_auto。
-- 兼容旧配置：旧的 `own` 自动映射为 `own_auto`；merge 模式继续用 `merge_into`。
-
-### 1.9.1
-- 游戏模型可自定义：`mc_think_enabled` 开关 + `mc_think_model` 可选任意已配置 LLM。
-- 思考档位可调：`mc_think_effort` 支持 none / low / medium / high / max；进入游戏时临时套用到所选模型并切换会话，退出后恢复模型原配置与默认会话模型。
-- 修复重复切换日志；切换/恢复各只记录一次。
-
-### 1.9.0
-- 夜间静默：默认 23:00–08:00 不主动说话，不会半夜爬起来等主人；可配置静默时段。
-- 精确游戏检测：模组轮询 > MC 进程命令行 > 日志短窗口；关掉 MC 后 15–20 秒恢复默认，
-  减少 App/游戏串线、误拦推送和模型残留。
-- MC 在线时自动切换思考模型（默认第二档 high），关闭游戏后恢复默认（温度 0.93、关思考）。
-  新增配置：`mc_think_model`、`mod_connected_seconds`、`game_running_window_seconds`、
-  `auto_chat_quiet_start_hour`、`auto_chat_quiet_end_hour`。
+### 1.9.3
+- 更新引导文档：安装教程、README 中英文补齐会话模式（merge / own_auto / own_fixed）、
+  游戏模型与思考档位、夜间静默、精确游戏检测等新配置说明。
 
 ### 1.8.5
 - App 拦截改成“按会话 + 游戏回合”精确判断：只拦游戏回合产生的回复，其他会话/非游戏回合不受影响。

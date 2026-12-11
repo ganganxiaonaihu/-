@@ -67,7 +67,11 @@ Plugin config is available in the WebUI (plugin page + full config page). Highli
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `session_mode` | `merge` | `merge` = game chat joins your daily session (shared memory); `own` = dedicated session |
+| `session_mode` | `merge` | `merge` = join an existing session (`merge_into`); `own_auto` = new `mc:gm:<world>` per world; `own_fixed` = always use `own_session_id` |
+| `own_session_id` | empty | Fixed session for `own_fixed`, e.g. `mc:gm:main`; empty falls back to `own_auto` |
+| `mc_think_enabled` / `mc_think_model` | `true` / empty | Switch to the chosen LLM while the game is running |
+| `mc_think_effort` | `high` | Thinking effort while in game: `none` / `low` / `medium` / `high` / `max` |
+| `auto_chat_quiet_start_hour` / `..._end_hour` | `23` / `8` | No proactive chat during this window |
 | `mirror_game_turns_only` | `true` | Only replies to game-triggered turns are mirrored into the game |
 | `tts_enabled` / `tts_only_in_game` | `true` / `true` | TTS on; only speak while the game is running |
 | `auto_chat_enabled` / `auto_chat_interval_seconds` | `true` / `300` | Proactive chat interval |
@@ -93,7 +97,7 @@ Mod config lives in `config/kiramc.json` (`voice_device`, `trigger_prefix`, `rel
 
 ## Version
 
-Current plugin version: **1.9.2**. Full changelog (Chinese): [README.zh.md](README.zh.md#变更记录).
+Current plugin version: **1.8.5**. Full changelog (Chinese): [README.zh.md](README.zh.md#变更记录).
 
 ## License
 
