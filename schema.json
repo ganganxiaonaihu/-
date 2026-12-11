@@ -306,6 +306,67 @@
         "type": "switch",
         "default": true,
         "hint": "附近村庄、钻石矿、被怪围、血少、天黑时她会主动开口（有冷却，不会刷屏）"
+      },
+      "auto_chat_quiet_start_hour": {
+        "type": "integer",
+        "name": "主动说话静默开始（时）",
+        "default": 23,
+        "hint": "这个小时起不主动说话（24 小时制），用于夜间睡觉；填 0 表示不启用。",
+        "locales": {
+          "zh": {
+            "name": "主动说话静默开始（时）",
+            "hint": "这个小时起不主动说话（24 小时制），用于夜间睡觉；填 0 表示不启用。"
+          }
+        }
+      },
+      "auto_chat_quiet_end_hour": {
+        "type": "integer",
+        "name": "主动说话静默结束（时）",
+        "default": 8,
+        "hint": "到这个小时恢复主动说话（24 小时制）。",
+        "locales": {
+          "zh": {
+            "name": "主动说话静默结束（时）",
+            "hint": "到这个小时恢复主动说话（24 小时制）。"
+          }
+        }
+      },
+      "mc_think_model": {
+        "type": "model_select",
+        "name": "游戏内思考模型",
+        "model_type": "llm",
+        "default": "",
+        "hint": "MC 模组在线时把合并会话切到这个模型（思考模式）；MC 关闭后恢复默认模型。留空不切换。",
+        "locales": {
+          "zh": {
+            "name": "游戏内思考模型",
+            "hint": "MC 模组在线时把合并会话切到这个模型（思考模式）；MC 关闭后恢复默认模型。留空不切换。"
+          }
+        }
+      },
+      "mod_connected_seconds": {
+        "type": "integer",
+        "default": 15,
+        "name": "模组在线判定（秒）",
+        "hint": "超过这个秒数没有模组轮询就认为 MC 已关闭。",
+        "locales": {
+          "zh": {
+            "name": "模组在线判定（秒）",
+            "hint": "超过这个秒数没有模组轮询就认为 MC 已关闭。"
+          }
+        }
+      },
+      "game_running_window_seconds": {
+        "type": "integer",
+        "default": 20,
+        "name": "日志兜底窗口（秒）",
+        "hint": "没有模组时，日志最近多少秒内有新行仍算游戏开着。",
+        "locales": {
+          "zh": {
+            "name": "日志兜底窗口（秒）",
+            "hint": "没有模组时，日志最近多少秒内有新行仍算游戏开着。"
+          }
+        }
       }
     }
   },

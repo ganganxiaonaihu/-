@@ -90,6 +90,7 @@ class KiraMcPlugin(BasePlugin):
         self._wrapped_cap = None
         self._event_cooldowns: dict[str, float] = {}
         self._last_proactive_event = 0.0
+        self._model_ref = "__unset__"
 
     # ------------------------------------------------------------------ 配置
     def _cfg_get(self, key, default=None):
@@ -933,7 +934,7 @@ class KiraMcPlugin(BasePlugin):
     async def _say_aloud(self, text: str) -> None:
         if not self._cfg_bool("tts_enabled", True):
             return
-        if self._cfg_bool("tts_only_in_game", True) and not self._game_active():
+        if self._cfg_bool("tts_only_in_game", True) and not self._game_running():
             logger.debug("%s 游戏不在线，跳过本机朗读", _TAG)
             return
         try:
@@ -1005,7 +1006,7 @@ class KiraMcPlugin(BasePlugin):
             merged_session = bool(self._merge_sid) and sid == self._merge_sid
             if not (own_session or merged_session):
                 return
-            if merged_session and not self._game_active():
+            if merged_session and not self._game_running():
                 return
             lines: list[str] = []
             state = self._state.get_state()
@@ -1070,7 +1071,7 @@ class KiraMcPlugin(BasePlugin):
                 )
             if not lines:
                 return
-            game_turn = self._batch_from_game(event) and self._game_active()
+            game_turn = self._batch_from_game(event) and self._game_running()
             if game_turn:
                 self._game_turns[sid] = time.time() + 180.0
             recent_game = bool(self._last_game_inbound_ts) and (time.time() - self._last_game_inbound_ts) < 180
@@ -1143,9 +1144,61 @@ class KiraMcPlugin(BasePlugin):
         if state is None:
             return False
         try:
-            return (time.time() - float(state.stats().get("last_poll_ts", 0) or 0)) < 30.0
+            return (time.time() - float(state.stats().get("last_poll_ts", 0) or 0)) < max(3, self._cfg_int("mod_connected_seconds", 15))
         except Exception:  # noqa: BLE001
             return False
+
+    async def _sync_game_model(self) -> None:
+        """MC 打开时把合并会话切到思考模型；关闭后恢复默认（清空会话覆盖）。"""
+        ref = self._cfg_str("mc_think_model", "").strip()
+        if not ref or not self._merge_sid:
+            return
+        want = ref if self._game_running() else None
+        if want == self._model_ref:
+            return
+        try:
+            await self.ctx.session_mgr.update_session(self._merge_sid, llm_model=want)
+            self._model_ref = want
+            logger.info(
+                "%s 会话模型已切换：%s", _TAG,
+                (want or "默认"),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("%s 切换会话模型失败", _TAG, exc_info=True)
+
+    def _minecraft_process_running(self) -> bool:
+        """通过进程命令行确认 Minecraft 客户端是否真的开着。"""
+        try:
+            import psutil
+        except Exception:
+            return False
+        try:
+            for proc in psutil.process_iter(["name", "cmdline"]):
+                name = str(proc.info.get("name") or "").lower()
+                if name not in ("javaw.exe", "java.exe"):
+                    continue
+                cmd = " ".join(proc.info.get("cmdline") or []).lower()
+                if any(k in cmd for k in ("minecraft", ".minecraft", "net.minecraft", "neoforge", "forge", "fabric")):
+                    return True
+        except Exception:
+            return False
+        return False
+
+    def _game_running(self) -> bool:
+        """精确判断游戏是否开着：模组轮询 > MC 进程 > 短窗口日志。"""
+        if self._mod_connected():
+            return True
+        if self._minecraft_process_running():
+            return True
+        try:
+            if self._watcher is not None:
+                last_line = float(self._watcher.status().get("last_line_ts") or 0.0)
+                window = max(5, self._cfg_int("game_running_window_seconds", 20))
+                if last_line and (time.time() - last_line) <= window:
+                    return True
+        except Exception:
+            pass
+        return False
 
     def _wrap_app_delivery(self) -> None:
         """游戏进行中拦截发往 App 的回复（内存/历史仍照常记录）。"""
@@ -1163,13 +1216,13 @@ class KiraMcPlugin(BasePlugin):
             adapter_name = str(getattr(adapter.info, "name", "") or "")
 
             async def send_direct(user_id, message):
-                if self._mod_connected() and self._is_game_reply(adapter_name, user_id):
+                if self._game_running() and self._is_game_reply(adapter_name, user_id):
                     logger.info("%s 游戏回合：拦截一条发往 App 的回复（会话 %s）", _TAG, user_id)
                     return KiraIMSentResult()
                 return await orig_direct(user_id, message)
 
             async def send_group(group_id, message):
-                if self._mod_connected() and self._is_game_reply(adapter_name, group_id):
+                if self._game_running() and self._is_game_reply(adapter_name, group_id):
                     logger.info("%s 游戏回合：拦截一条发往 App 的回复（群 %s）", _TAG, group_id)
                     return KiraIMSentResult()
                 return await orig_group(group_id, message)
@@ -1202,7 +1255,7 @@ class KiraMcPlugin(BasePlugin):
         """游戏事件（村庄/钻石/被围/血少）→ 她主动说一句。"""
         if not self._cfg_bool("companion_events", True):
             return
-        if not text or not self._game_active():
+        if not text or not self._game_running():
             return
         now = time.time()
         cooldown = self._EVENT_COOLDOWNS.get(event_type, 300.0)
@@ -1299,7 +1352,7 @@ class KiraMcPlugin(BasePlugin):
             sid = str(getattr(session, "sid", "") or "")
             if sid != self._merge_sid:
                 return
-            if not self._game_active():
+            if not self._game_running():
                 return
             if self._cfg_bool("mirror_game_turns_only", True) and not self._batch_from_game(event):
                 return
@@ -1389,6 +1442,7 @@ class KiraMcPlugin(BasePlugin):
         while True:
             try:
                 await asyncio.sleep(5)
+                await self._sync_game_model()
                 interval = max(5, self._cfg_int("auto_chat_interval_seconds", 300))
                 jitter = max(0, min(90, self._cfg_int("auto_chat_jitter_percent", 20)))
                 now = time.time()
@@ -1457,8 +1511,17 @@ class KiraMcPlugin(BasePlugin):
     async def _auto_chat_once(self, interval: int) -> str:
         if not self._cfg_bool("auto_chat_enabled", True):
             return "disabled"
-        if self._cfg_bool("auto_chat_only_in_game", True) and not self._game_active():
+        if self._cfg_bool("auto_chat_only_in_game", True) and not self._game_running():
             return "inactive"
+        hour = time.localtime().tm_hour
+        quiet_start = self._cfg_int("auto_chat_quiet_start_hour", 23)
+        quiet_end = self._cfg_int("auto_chat_quiet_end_hour", 8)
+        if quiet_start != quiet_end:
+            in_quiet = (
+                quiet_start <= hour or hour < quiet_end
+            ) if quiet_start > quiet_end else (quiet_start <= hour < quiet_end)
+            if in_quiet:
+                return "quiet"
         now = time.time()
         if now - self._last_user_ts < max(30.0, interval * 0.5):
             return "recent"
@@ -1560,7 +1623,7 @@ class KiraMcPlugin(BasePlugin):
     async def tool_run_command(self, event, command: str = "", reason: str = "", **kwargs):
         if self._state is None:
             return json.dumps({"ok": False, "error": "bridge not ready"}, ensure_ascii=False)
-        if not self._game_active():
+        if not self._game_running():
             return json.dumps({"ok": False, "error": "主人现在不在游戏里"}, ensure_ascii=False)
         normalized, why = self._check_command(command)
         if why:
