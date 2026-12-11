@@ -21,7 +21,7 @@
 把 Minecraft 接进 KiraAI：**聊天框打 `#` + 一句话就能找她，她的回复同时“说话 + 显示文字”**；
 她也会听见你在游戏里的正常聊天，并能通过日志兜底在**任何 MC 版本**上工作。
 
-- 插件 ID：`naihu_minecraft`（当前 1.9.1）
+- 插件 ID：`naihu_minecraft`（当前 1.9.2）
 - 适配器平台：`minecraft`（实例名默认 `mc`，会话键 `mc:gm:<世界>`）
 - 本地桥：`http://127.0.0.1:18765`（可改）
 - 语音：**一律使用「模型配置」里的全局默认 TTS / STT**，本插件不单独选模型
@@ -249,6 +249,11 @@
 `src/common/kiramc`（HTTP/配置/WAV）不用改。
 
 ## 变更记录
+
+### 1.9.2
+- 会话模式更明确：`merge`（并入现有会话）、`own_auto`（每个世界自动新建 `mc:gm:<世界>`）、`own_fixed`（固定使用 `own_session_id`）。
+- 新增 `own_session_id`：固定会话时不再随世界/启动新建；留空自动回退 own_auto。
+- 兼容旧配置：旧的 `own` 自动映射为 `own_auto`；merge 模式继续用 `merge_into`。
 
 ### 1.9.1
 - 游戏模型可自定义：`mc_think_enabled` 开关 + `mc_think_model` 可选任意已配置 LLM。

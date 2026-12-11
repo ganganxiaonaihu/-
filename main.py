@@ -373,12 +373,30 @@ class KiraMcPlugin(BasePlugin):
     # ------------------------------------------------------------------ 会话模式
     def _session_mode(self) -> str:
         mode = self._cfg_str("session_mode", "merge").strip().lower()
-        return mode if mode in ("merge", "own") else "merge"
+        if mode == "own":
+            mode = "own_auto"
+        return mode if mode in ("merge", "own_auto", "own_fixed") else "merge"
+
+    def _fixed_own_world(self) -> str:
+        raw = self._cfg_str("own_session_id", "").strip()
+        if raw.startswith(f"{self._adapter_name}:gm:"):
+            raw = raw.split(":gm:", 1)[1]
+        elif ":" in raw and raw.split(":", 1)[0] in ("mc", "minecraft"):
+            raw = raw.split(":gm:", 1)[1] if ":gm:" in raw else ""
+        return raw.strip()
 
     async def _resolve_session_mode(self) -> None:
         self._merge_sid = ""
-        if self._session_mode() != "merge":
-            logger.info("%s 会话模式：独立（%s:gm:<世界>）", _TAG, self._adapter_name)
+        mode = self._session_mode()
+        if mode == "own_fixed":
+            world = self._fixed_own_world()
+            if not world:
+                logger.warning("%s 固定会话未配置 own_session_id，回退为按世界自动新建", _TAG)
+            else:
+                logger.info("%s 会话模式：固定独立会话 %s:gm:%s", _TAG, self._adapter_name, world)
+                return
+        if mode != "merge":
+            logger.info("%s 会话模式：独立（%s:gm:<世界>，每个世界一条）", _TAG, self._adapter_name)
             return
         target = self._cfg_str("merge_into", "").strip()
         if not target:
@@ -711,6 +729,10 @@ class KiraMcPlugin(BasePlugin):
             logger.warning("%s 投递入站消息失败", _TAG, exc_info=True)
 
     def _world_of(self, world: str) -> str:
+        if self._session_mode() == "own_fixed":
+            fixed = self._fixed_own_world()
+            if fixed:
+                return fixed
         world = str(world or "").strip()
         if world:
             return world
@@ -1812,8 +1834,8 @@ class KiraMcPlugin(BasePlugin):
         "tts_only_in_game": {"label": "只在游戏开着时朗读", "type": "switch",
                              "hint": "关掉后手机聊天也会在电脑上读（不建议）"},
         "tts_strip_actions": {"label": "朗读跳过动作描写", "type": "switch"},
-        "session_mode": {"label": "会话模式", "type": "enum", "options": ["merge", "own"],
-                         "hint": "merge=并入平时会话（同一份记忆）"},
+        "session_mode": {"label": "会话模式", "type": "enum", "options": ["merge", "own_auto", "own_fixed"],
+                         "hint": "merge=并入平时会话；own_auto=每个世界自动新建；own_fixed=固定使用 own_session_id"},
         "mirror_game_turns_only": {"label": "只回传游戏回合", "type": "switch"},
         "mirror_window_seconds": {"label": "游戏在线判定窗口（秒）", "type": "integer",
                                   "min": 10, "max": 600},

@@ -93,7 +93,7 @@ Mod config lives in `config/kiramc.json` (`voice_device`, `trigger_prefix`, `rel
 
 ## Version
 
-Current plugin version: **1.9.1**. Full changelog (Chinese): [README.zh.md](README.zh.md#变更记录).
+Current plugin version: **1.9.2**. Full changelog (Chinese): [README.zh.md](README.zh.md#变更记录).
 
 ## License
 

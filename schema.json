@@ -234,10 +234,17 @@
         "type": "string",
         "options": [
           "merge",
-          "own"
+          "own_auto",
+          "own_fixed"
         ],
         "default": "merge",
-        "hint": "merge=同一份记忆；own=独立 mc:gm:<世界>"
+        "hint": "merge=并入现有会话（同一份记忆）；own_auto=每个世界自动新建 mc:gm:<世界>；own_fixed=固定使用下面指定的会话",
+        "locales": {
+          "zh": {
+            "name": "会话模式",
+            "hint": "merge=并入现有会话（同一份记忆）；own_auto=每个世界自动新建 mc:gm:<世界>；own_fixed=固定使用下面指定的会话"
+          }
+        }
       },
       "merge_into": {
         "name": "并入哪个会话",
@@ -262,6 +269,18 @@
         "type": "switch",
         "default": true,
         "hint": "开着：手机上发的话她的回复不会跑到电脑上朗读/刷聊天栏；关掉则整个会话都镜像"
+      },
+      "own_session_id": {
+        "name": "固定会话 ID",
+        "type": "string",
+        "default": "",
+        "hint": "own_fixed 时生效，例如 mc:gm:main 或 mc:gm:我的世界；留空会回退为按世界自动新建。merge 模式请用 merge_into。",
+        "locales": {
+          "zh": {
+            "name": "固定会话 ID",
+            "hint": "own_fixed 时生效，例如 mc:gm:main 或 mc:gm:我的世界；留空会回退为按世界自动新建。merge 模式请用 merge_into。"
+          }
+        }
       }
     }
   },
