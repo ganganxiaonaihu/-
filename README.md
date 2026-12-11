@@ -72,6 +72,9 @@ Plugin config is available in the WebUI (plugin page + full config page). Highli
 | `mc_think_enabled` / `mc_think_model` | `true` / empty | Switch to the chosen LLM while the game is running |
 | `mc_think_effort` | `high` | Thinking effort while in game: `none` / `low` / `medium` / `high` / `max` |
 | `auto_chat_quiet_start_hour` / `..._end_hour` | `23` / `8` | No proactive chat during this window |
+| `auto_chat_in_game_interval_seconds` | `60` | Proactive interval while MC is running |
+| `auto_chat_out_game_min_seconds` / `..._max_seconds` | `3600` / `7200` | Random proactive interval outside MC |
+| `auto_chat_out_game_chance_percent` | `50` | Chance to actually send outside MC |
 | `mirror_game_turns_only` | `true` | Only replies to game-triggered turns are mirrored into the game |
 | `tts_enabled` / `tts_only_in_game` | `true` / `true` | TTS on; only speak while the game is running |
 | `auto_chat_enabled` / `auto_chat_interval_seconds` | `true` / `300` | Proactive chat interval |

@@ -149,6 +149,9 @@
 | `auto_chat_only_in_game` | 开 | 只在你玩 MC 时主动找你；关掉则随时 |
 | `auto_chat_prompt` | 内置一句 | 触发时塞给她的提示，越长越费上下文 |
 | `auto_chat_quiet_start_hour` / `auto_chat_quiet_end_hour` | 23 / 8 | 夜间静默时段，期间不主动说话（直接找她仍会回） |
+| `auto_chat_in_game_interval_seconds` | 60 | 游戏内主动间隔（默认 1 分钟） |
+| `auto_chat_out_game_min_seconds` / `auto_chat_out_game_max_seconds` | 3600 / 7200 | 不在 MC 时随机间隔（1–2 小时） |
+| `auto_chat_out_game_chance_percent` | 50 | 不在 MC 时到点真正发送的概率，避免干等 |
 
 规则：刚聊过（默认间隔的一半内）不会抢话；她刚说过（15 秒内）也不会；
 触发后走一次正常回合——回复进同一个会话，你在游戏里时镜像到聊天栏并朗读。
@@ -203,6 +206,9 @@ MC 开着时插件可以把统一会话临时切到另一个模型，并按需�
 | auto | `mc_think_effort` | high | 思考档位：none / low / medium / high / max |
 | auto | `mod_connected_seconds` | 15 | 模组多久没轮询算 MC 关闭 |
 | auto | `game_running_window_seconds` | 20 | 无模组时日志兜底窗口 |
+| auto | `auto_chat_in_game_interval_seconds` | 60 | 游戏内主动间隔 |
+| auto | `auto_chat_out_game_min_seconds` / `max` | 3600 / 7200 | 非游戏随机间隔 |
+| auto | `auto_chat_out_game_chance_percent` | 50 | 非游戏触发概率 |
 | session | `mirror_reply_to_game` | true | 合并模式下把她的话回传游戏（仅在你游戏在线时） |
 | session | `mirror_window_seconds` | 120 | 多久内有游戏动静算“在线” |
 
@@ -270,9 +276,10 @@ MC 开着时插件可以把统一会话临时切到另一个模型，并按需�
 
 ## 变更记录
 
-### 1.9.3
-- 更新引导文档：安装教程、README 中英文补齐会话模式（merge / own_auto / own_fixed）、
-  游戏模型与思考档位、夜间静默、精确游戏检测等新配置说明。
+### 1.9.4
+- 主动说话分场景：**游戏内 60 秒**一次；**不在 MC 时 1–2 小时随机**。
+- 非游戏触发概率可调（默认 50%），未命中就跳过，避免她发完一直干等。
+- 游戏开/关会重置计时，不会沿用上一场景的长间隔。
 
 ### 1.8.5
 - App 拦截改成“按会话 + 游戏回合”精确判断：只拦游戏回合产生的回复，其他会话/非游戏回合不受影响。

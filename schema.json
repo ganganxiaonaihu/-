@@ -417,6 +417,54 @@
             "hint": "MC 在线时给所选模型套用的思考强度；none=关闭思考。"
           }
         }
+      },
+      "auto_chat_in_game_interval_seconds": {
+        "type": "integer",
+        "default": 60,
+        "name": "游戏内主动间隔（秒）",
+        "hint": "MC 开着时的主动说话间隔，默认 60 秒。",
+        "locales": {
+          "zh": {
+            "name": "游戏内主动间隔（秒）",
+            "hint": "MC 开着时的主动说话间隔，默认 60 秒。"
+          }
+        }
+      },
+      "auto_chat_out_game_min_seconds": {
+        "type": "integer",
+        "default": 3600,
+        "name": "非游戏最短间隔（秒）",
+        "hint": "不在 MC 时随机间隔的下限，默认 3600（1 小时）。",
+        "locales": {
+          "zh": {
+            "name": "非游戏最短间隔（秒）",
+            "hint": "不在 MC 时随机间隔的下限，默认 3600（1 小时）。"
+          }
+        }
+      },
+      "auto_chat_out_game_max_seconds": {
+        "type": "integer",
+        "default": 7200,
+        "name": "非游戏最长间隔（秒）",
+        "hint": "不在 MC 时随机间隔的上限，默认 7200（2 小时）。",
+        "locales": {
+          "zh": {
+            "name": "非游戏最长间隔（秒）",
+            "hint": "不在 MC 时随机间隔的上限，默认 7200（2 小时）。"
+          }
+        }
+      },
+      "auto_chat_out_game_chance_percent": {
+        "type": "integer",
+        "default": 50,
+        "name": "非游戏触发概率（%）",
+        "hint": "不在 MC 时到点后只有这个概率真的发，避免她干等；100=每次必发。",
+        "locales": {
+          "zh": {
+            "name": "非游戏触发概率（%）",
+            "hint": "不在 MC 时到点后只有这个概率真的发，避免她干等；100=每次必发。"
+          }
+        }
       }
     }
   },

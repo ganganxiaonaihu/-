@@ -86,6 +86,7 @@ class KiraMcPlugin(BasePlugin):
         self._recent_events = deque(maxlen=8)
         self._last_world = ""
         self._auto_next_ts = 0.0
+        self._auto_running_state = None
         self._game_turns: dict[str, float] = {}
         self._wrapped_cap = None
         self._event_cooldowns: dict[str, float] = {}
@@ -1568,7 +1569,18 @@ class KiraMcPlugin(BasePlugin):
             try:
                 await asyncio.sleep(5)
                 await self._sync_game_model()
-                interval = max(5, self._cfg_int("auto_chat_interval_seconds", 300))
+                running = self._game_running()
+                if running != self._auto_running_state:
+                    self._auto_running_state = running
+                    self._auto_next_ts = 0
+                if running:
+                    interval = max(10, self._cfg_int("auto_chat_in_game_interval_seconds", 60))
+                    chance = 100.0
+                else:
+                    omin = max(60, self._cfg_int("auto_chat_out_game_min_seconds", 3600))
+                    omax = max(omin, self._cfg_int("auto_chat_out_game_max_seconds", 7200))
+                    interval = random.uniform(omin, omax)
+                    chance = max(0, min(100, self._cfg_int("auto_chat_out_game_chance_percent", 50)))
                 jitter = max(0, min(90, self._cfg_int("auto_chat_jitter_percent", 20)))
                 now = time.time()
                 if self._auto_next_ts <= 0:
@@ -1580,11 +1592,13 @@ class KiraMcPlugin(BasePlugin):
                 if not self._cfg_bool("auto_chat_enabled", True):
                     self._auto_next_ts = now + 30
                     continue
-                outcome = await self._auto_chat_once(interval)
+                outcome = await self._auto_chat_once(int(interval), chance)
                 now = time.time()
                 if outcome == "fired":
                     factor = random.uniform(1.0 - jitter / 100.0, 1.0 + jitter / 100.0)
                     self._auto_next_ts = now + max(5.0, interval * factor)
+                elif outcome == "skipped":
+                    self._auto_next_ts = 0  # 下一轮重新抽 1-2 小时
                 elif outcome == "recent":
                     self._auto_next_ts = now + max(30.0, min(90.0, interval * 0.3))
                 else:
@@ -1633,7 +1647,7 @@ class KiraMcPlugin(BasePlugin):
         if cap is not None:
             cap.publish(event)
 
-    async def _auto_chat_once(self, interval: int) -> str:
+    async def _auto_chat_once(self, interval: int, chance: float = 100.0) -> str:
         if not self._cfg_bool("auto_chat_enabled", True):
             return "disabled"
         if self._cfg_bool("auto_chat_only_in_game", True) and not self._game_running():
@@ -1652,6 +1666,11 @@ class KiraMcPlugin(BasePlugin):
             return "recent"
         if now - self._last_reply_ts < max(15.0, interval * 0.3):
             return "recent"
+        if chance < 100.0:
+            roll = random.uniform(0.0, 100.0)
+            if roll > chance:
+                logger.info("%s 主动说话概率未命中（%s%% / 掷出 %.1f），本次跳过", _TAG, chance, roll)
+                return "skipped"
 
         sid = self._merge_sid
         if not sid:
