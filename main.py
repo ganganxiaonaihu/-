@@ -99,6 +99,10 @@ class KiraMcPlugin(BasePlugin):
         self._summary_task: asyncio.Task | None = None
         self._summary_state: dict = {}
         self._summary_state_path: Path | None = None
+        self._game_proc_cache_ts = 0.0
+        self._game_proc_cache_val = False
+        self._game_running_cache_ts = 0.0
+        self._game_running_cache_val = False
         self._last_game_running = False
         self._last_summary_ts = 0.0
 
@@ -206,8 +210,19 @@ class KiraMcPlugin(BasePlugin):
         )
 
     async def terminate(self):
+        try:
+            await self._terminate_impl()
+        except Exception:  # noqa: BLE001
+            logger.exception("%s terminate 失败", _TAG)
+            raise
+
+    async def _terminate_impl(self):
         # 插件卸载/重载时恢复游戏模型，避免会话一直停在思考模型。
-        sid = self._merge_sid or self._active_sid()
+        try:
+            sid = self._merge_sid or self._active_sid()
+        except Exception:  # noqa: BLE001
+            logger.exception("%s 计算游戏会话失败", _TAG)
+            sid = self._merge_sid
         if sid:
             try:
                 await self.ctx.session_mgr.update_session(sid, llm_model=None)
@@ -767,7 +782,7 @@ class KiraMcPlugin(BasePlugin):
 
     def _active_sid(self) -> str:
         """当前游戏会话：合并目标或独立游戏会话。"""
-        return self._active_sid()
+        return self._merge_sid or f"{self._adapter_name}:gm:{self._world_of('')}"
 
     def _save_summary_state(self) -> None:
         try:
@@ -799,6 +814,8 @@ class KiraMcPlugin(BasePlugin):
 
     async def _sync_game_summary(self, force: bool = False) -> None:
         """把独立游戏会话压缩成一条记忆写进主会话，不搬运原始游戏对话。"""
+        if not self._cfg_bool("sync_summary_enabled", True):
+            return
         target = self._cfg_str("sync_summary_into", "").strip()
         if not target:
             return
@@ -1297,6 +1314,9 @@ class KiraMcPlugin(BasePlugin):
                     "不要用“我正在忙别的/等我忙完”把他晾着。"
                 )
             content = "【Minecraft 现场】" + " ".join(lines) + "（回复会直接显示在游戏聊天栏）"
+            max_chars = max(1200, self._cfg_int("game_context_max_chars", 8000))
+            if len(content) > max_chars:
+                content = content[:max_chars] + "…（游戏信息过长已截断）"
             system_prompt = getattr(req, "system_prompt", None)
             if not self._debug_inject_at or time.time() - self._debug_inject_at > 20:
                 self._debug_inject_at = time.time()
@@ -1485,37 +1505,53 @@ class KiraMcPlugin(BasePlugin):
         self._model_ref = None
 
     def _minecraft_process_running(self) -> bool:
-        """通过进程命令行确认 Minecraft 客户端是否真的开着。"""
+        """通过进程命令行确认 Minecraft 客户端是否真的开着（10 秒缓存，避免反复扫进程）。"""
+        now = time.time()
+        ttl = max(3, self._cfg_int("game_process_cache_seconds", 10))
+        if now - self._game_proc_cache_ts < ttl:
+            return self._game_proc_cache_val
+        result = False
         try:
             import psutil
-        except Exception:
-            return False
-        try:
             for proc in psutil.process_iter(["name", "cmdline"]):
                 name = str(proc.info.get("name") or "").lower()
                 if name not in ("javaw.exe", "java.exe"):
                     continue
                 cmd = " ".join(proc.info.get("cmdline") or []).lower()
                 if any(k in cmd for k in ("minecraft", ".minecraft", "net.minecraft", "neoforge", "forge", "fabric")):
-                    return True
+                    result = True
+                    break
         except Exception:
-            return False
-        return False
+            result = False
+        self._game_proc_cache_ts = now
+        self._game_proc_cache_val = result
+        return result
 
     def _game_running(self) -> bool:
-        """精确判断游戏是否开着：模组轮询 > MC 进程 > 短窗口日志。"""
+        """精确判断游戏是否开着：模组轮询 > MC 进程 > 短窗口日志（2 秒缓存）。"""
+        now = time.time()
+        if now - self._game_running_cache_ts < 2.0:
+            return self._game_running_cache_val
         if self._mod_connected():
+            self._game_running_cache_ts = now
+            self._game_running_cache_val = True
             return True
         if self._minecraft_process_running():
+            self._game_running_cache_ts = now
+            self._game_running_cache_val = True
             return True
         try:
             if self._watcher is not None:
                 last_line = float(self._watcher.status().get("last_line_ts") or 0.0)
                 window = max(5, self._cfg_int("game_running_window_seconds", 20))
                 if last_line and (time.time() - last_line) <= window:
+                    self._game_running_cache_ts = now
+                    self._game_running_cache_val = True
                     return True
         except Exception:
             pass
+        self._game_running_cache_ts = now
+        self._game_running_cache_val = False
         return False
 
     def _wrap_app_delivery(self) -> None:

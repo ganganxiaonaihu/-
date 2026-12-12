@@ -283,16 +283,34 @@
         }
       },
       "sync_summary_into": {
-        "label": "游戏记忆压缩同步到",
-        "type": "string",
+        "label": "游戏记忆同步到会话",
+        "type": "session_select",
         "default": "default:dm:2924335679",
-        "hint": "游戏会话独立时，把游戏对话压缩成一条记忆写进这个主会话；留空关闭。"
+        "hint": "选择要把压缩后的游戏记忆写进哪个会话；不想同步可关闭上面的开关。",
+        "locales": {
+          "zh": {
+            "label": "游戏记忆同步到会话",
+            "hint": "选择要把压缩后的游戏记忆写进哪个会话；不想同步可关闭上面的开关。"
+          }
+        }
       },
       "sync_summary_interval_minutes": {
         "label": "游戏记忆同步间隔（分钟）",
         "type": "number",
         "default": 10,
         "hint": "游戏进行中每隔多少分钟压缩同步一次；游戏结束时也会同步。"
+      },
+      "sync_summary_enabled": {
+        "label": "启用游戏记忆同步",
+        "type": "switch",
+        "default": true,
+        "hint": "关闭后游戏会话独立运行，但不把游戏记忆同步到任何主会话。",
+        "locales": {
+          "zh": {
+            "label": "启用游戏记忆同步",
+            "hint": "关闭后游戏会话独立运行，但不把游戏记忆同步到任何主会话。"
+          }
+        }
       }
     }
   },
@@ -539,6 +557,12 @@
             "hint": "每次注入游戏上下文时带上最近多少条游戏事件（死亡、成就、掉落、怪物等），最多 24。"
           }
         }
+      },
+      "game_context_max_chars": {
+        "label": "游戏上下文最大字符",
+        "type": "number",
+        "default": 8000,
+        "hint": "注入给模型的游戏现场信息上限，避免背包/事件太多拖慢回复；默认 8000。"
       }
     }
   },

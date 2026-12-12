@@ -1,9 +1,9 @@
 {
   "plugin_id": "naihu_minecraft",
   "display_name": "小奶狐 · 我的世界连接器",
-  "version": "1.9.5",
+  "version": "1.9.6",
   "author": "kira_mc",
-  "description": "小奶狐的 Minecraft 连接器：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版/模组指令（不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。",
+  "description": "小奶狐的 Minecraft 连接器：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版/模组指令（不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。；游戏会话独立，可把压缩后的游戏记忆同步到指定会话或关闭同步",
   "repo": "https://github.com/ganganxiaonaihu/-",
   "tags": [
     "minecraft",
@@ -17,7 +17,7 @@
   "locales": {
     "zh": {
       "display_name": "小奶狐 · 我的世界连接器",
-      "description": "小奶狐的 Minecraft 连接器：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版/模组指令（不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。"
+      "description": "小奶狐的 Minecraft 连接器：聊天框打 # 就能找她，她的话同时显示在聊天栏并用全局默认 TTS 念出来；也能替你在游戏里执行原版/模组指令（不占聊天输入框），按住 V 说话；不装模组也能靠日志监听听见你。；游戏会话独立，可把压缩后的游戏记忆同步到指定会话或关闭同步"
     },
     "en": {
       "display_name": "Naihu · Minecraft Bridge",
