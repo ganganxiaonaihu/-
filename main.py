@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import re
 import os
 import random
 import tempfile
@@ -28,6 +30,7 @@ from core.chat.message_elements import Record, Text
 from core.chat.message_utils import KiraIMMessage, KiraIMSentResult, KiraMessageEvent, MessageChain
 from core.chat.session import Group, User
 from core.plugin import BasePlugin, Priority, logger, on, register
+from core.provider.llm_model import LLMRequest
 from core.plugin.pages import PageMenu, PluginPage
 from core.prompt_manager import Prompt
 from core.utils.common_utils import speech_to_text, text_to_speech
@@ -83,7 +86,7 @@ class KiraMcPlugin(BasePlugin):
         self._merge_warned = False
         self._debug_inject_at = 0.0
         self._last_game_inbound_ts = 0.0
-        self._recent_events = deque(maxlen=8)
+        self._recent_events = deque(maxlen=24)
         self._last_world = ""
         self._auto_next_ts = 0.0
         self._auto_running_state = None
@@ -93,6 +96,11 @@ class KiraMcPlugin(BasePlugin):
         self._last_proactive_event = 0.0
         self._model_ref = "__unset__"
         self._think_effort_applied = None
+        self._summary_task: asyncio.Task | None = None
+        self._summary_state: dict = {}
+        self._summary_state_path: Path | None = None
+        self._last_game_running = False
+        self._last_summary_ts = 0.0
 
     # ------------------------------------------------------------------ 配置
     def _cfg_get(self, key, default=None):
@@ -176,6 +184,13 @@ class KiraMcPlugin(BasePlugin):
         self._speech_queue = asyncio.Queue()
         self._speech_task = asyncio.create_task(self._speech_worker(), name="kira_mc_speech")
         self._auto_task = asyncio.create_task(self._auto_chat_loop(), name="kira_mc_auto")
+        self._summary_state_path = (Path(self._data_dir) / "mc_summary_state.json") if self._data_dir else None
+        try:
+            if self._summary_state_path and self._summary_state_path.exists():
+                self._summary_state = json.loads(self._summary_state_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            self._summary_state = {}
+        self._summary_task = asyncio.create_task(self._summary_loop(), name="kira_mc_summary")
 
         await self._start_logwatch()
 
@@ -191,6 +206,16 @@ class KiraMcPlugin(BasePlugin):
         )
 
     async def terminate(self):
+        # 插件卸载/重载时恢复游戏模型，避免会话一直停在思考模型。
+        sid = self._merge_sid or self._active_sid()
+        if sid:
+            try:
+                await self.ctx.session_mgr.update_session(sid, llm_model=None)
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 恢复会话模型失败", _TAG, exc_info=True)
+        self._restore_think_profile()
+        self._think_effort_applied = None
+        self._model_ref = None
         self._restore_app_delivery()
         self._initialized = False
         watcher, self._watcher = self._watcher, None
@@ -200,6 +225,15 @@ class KiraMcPlugin(BasePlugin):
             except Exception:  # noqa: BLE001
                 logger.debug("%s 停止日志监听失败", _TAG, exc_info=True)
 
+        summary, self._summary_task = self._summary_task, None
+        if summary is not None:
+            summary.cancel()
+            try:
+                await summary
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 停止游戏摘要任务失败", _TAG, exc_info=True)
         auto, self._auto_task = self._auto_task, None
         if auto is not None:
             auto.cancel()
@@ -380,11 +414,13 @@ class KiraMcPlugin(BasePlugin):
 
     def _fixed_own_world(self) -> str:
         raw = self._cfg_str("own_session_id", "").strip()
-        if raw.startswith(f"{self._adapter_name}:gm:"):
-            raw = raw.split(":gm:", 1)[1]
-        elif ":" in raw and raw.split(":", 1)[0] in ("mc", "minecraft"):
-            raw = raw.split(":gm:", 1)[1] if ":gm:" in raw else ""
-        return raw.strip()
+        if not raw:
+            return ""
+        for prefix in (f"{self._adapter_name}:gm:", "mc:gm:", "minecraft:gm:"):
+            if raw.startswith(prefix):
+                return raw[len(prefix):].strip()
+        # 纯世界名（不含冒号）才接受；完整会话 ID（default:dm:... 等）视为无效
+        return raw if ":" not in raw else ""
 
     async def _resolve_session_mode(self) -> None:
         self._merge_sid = ""
@@ -729,6 +765,137 @@ class KiraMcPlugin(BasePlugin):
         except Exception:  # noqa: BLE001
             logger.warning("%s 投递入站消息失败", _TAG, exc_info=True)
 
+    def _active_sid(self) -> str:
+        """当前游戏会话：合并目标或独立游戏会话。"""
+        return self._active_sid()
+
+    def _save_summary_state(self) -> None:
+        try:
+            if self._summary_state_path is not None:
+                self._summary_state_path.parent.mkdir(parents=True, exist_ok=True)
+                self._summary_state_path.write_text(
+                    json.dumps(self._summary_state, ensure_ascii=False), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 保存游戏摘要状态失败", _TAG, exc_info=True)
+
+    @staticmethod
+    def _content_text(entry) -> str:
+        parts = []
+        try:
+            for msg in (entry or []):
+                if not isinstance(msg, dict):
+                    continue
+                role = str(msg.get("role") or "")
+                content = msg.get("content")
+                if isinstance(content, list):
+                    content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+                text = str(content or "").strip()
+                if text:
+                    text = re.sub(r"</?[a-zA-Z][\w:-]*(?:\s[^<>]{0,120})?/?>", "", text)
+                    parts.append(f"[{role}] {text}")
+        except Exception:
+            pass
+        return "\n".join(parts)
+
+    async def _sync_game_summary(self, force: bool = False) -> None:
+        """把独立游戏会话压缩成一条记忆写进主会话，不搬运原始游戏对话。"""
+        target = self._cfg_str("sync_summary_into", "").strip()
+        if not target:
+            return
+        sid = self._active_sid()
+        if not sid:
+            return
+        try:
+            session = await self.ctx.session_mgr.get_session(sid, include_content=True)
+        except Exception:  # noqa: BLE001
+            return
+        if session is None or not isinstance(getattr(session, "content", None), list):
+            return
+        content = list(session.content)
+        if not content:
+            return
+        state = self._summary_state.get(sid) or {}
+        last_id = str(state.get("last_id") or "")
+        try:
+            last_count = int(state.get("last_count") or 0)
+        except (TypeError, ValueError):
+            last_count = 0
+        start = 0
+        if last_id:
+            for i, entry in enumerate(content):
+                text = json.dumps(entry, ensure_ascii=False)
+                if last_id in text:
+                    start = i + 1
+                    break
+            else:
+                start = min(last_count, len(content))
+        elif last_count:
+            start = min(last_count, len(content))
+        pending = content[start:]
+        if not pending:
+            return
+        transcript = "\n".join(self._content_text(e) for e in pending[-40:])
+        transcript = transcript[-8000:]
+        if not transcript.strip():
+            return
+        summary = ""
+        try:
+            client = self.ctx.get_default_fast_llm_client()
+            if client is not None:
+                req = LLMRequest(messages=[
+                    {"role": "system", "content": (
+                        "你是记忆压缩器。把下面的 Minecraft 游戏会话压缩成 120-250 字中文记忆，"
+                        "保留主人做了什么、她答应了什么、关键事件/物品/指令/地点和结果；"
+                        "不要逐句复述，不要编造，不要输出提示词或分析过程，只输出记忆正文。"
+                    )},
+                    {"role": "user", "content": transcript},
+                ])
+                resp = await client.chat(req)
+                summary = str(getattr(resp, "text_response", None) or "").strip()
+        except Exception:  # noqa: BLE001
+            logger.debug("%s 游戏摘要生成失败", _TAG, exc_info=True)
+        if not summary:
+            summary = "（自动摘要失败，保留最近片段）" + transcript[-500:]
+        summary = "【Minecraft 游戏记忆】" + summary[:1200]
+        try:
+            tgt = await self.ctx.session_mgr.get_session(target, include_content=True)
+            tcontent = list(getattr(tgt, "content", []) or [])
+            tcontent.append([{"role": "assistant", "content": summary}])
+            await self.ctx.session_mgr.update_session(target, content=tcontent)
+            last_entry = pending[-1]
+            entry_id = ""
+            try:
+                entry_id = str((last_entry[0] or {}).get("_extra", {}).get("llm_message_id") or "")
+            except Exception:
+                entry_id = ""
+            if not entry_id:
+                entry_id = hashlib.md5(json.dumps(last_entry, ensure_ascii=False).encode()).hexdigest()
+            self._summary_state[sid] = {
+                "last_id": entry_id, "last_count": len(content), "updated": time.time(),
+            }
+            self._save_summary_state()
+            logger.info("%s 游戏记忆已压缩同步到 %s（%s 条）", _TAG, target, len(pending))
+        except Exception:  # noqa: BLE001
+            logger.warning("%s 游戏记忆写入主会话失败", _TAG, exc_info=True)
+
+    async def _summary_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.sleep(60)
+                running = self._game_running()
+                interval = max(3, self._cfg_int("sync_summary_interval_minutes", 10)) * 60
+                now = time.time()
+                if (running and now - self._last_summary_ts >= interval) or (
+                    self._last_game_running and not running
+                ):
+                    await self._sync_game_summary()
+                    self._last_summary_ts = now
+                self._last_game_running = running
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.debug("%s 游戏摘要循环异常", _TAG, exc_info=True)
+
     def _world_of(self, world: str) -> str:
         if self._session_mode() == "own_fixed":
             fixed = self._fixed_own_world()
@@ -1059,6 +1226,23 @@ class KiraMcPlugin(BasePlugin):
                     details.append(f"游戏内时间 {period}")
                 if not state.alive:
                     details.append("状态 已死亡/等待重生")
+                if getattr(state, "xp", None) is not None:
+                    details.append(f"经验等级 {state.xp}")
+                inv = getattr(state, "inventory", None) or []
+                if inv:
+                    shown = "，".join(str(x) for x in inv[:12])
+                    more = f" 等 {len(inv)} 格" if len(inv) > 12 else ""
+                    details.append(f"背包：{shown}{more}")
+                effects = getattr(state, "effects", None) or []
+                if effects:
+                    details.append("效果：" + "，".join(effects[:8]))
+                try:
+                    monsters = int(getattr(state, "nearby_monsters", 0) or 0)
+                    entities = int(getattr(state, "nearby_entities", 0) or 0)
+                    if monsters or entities:
+                        details.append(f"附近：怪物 {monsters}，生物 {entities}")
+                except (TypeError, ValueError):
+                    pass
                 if details:
                     lines.append(
                         "你现在就在主人身边、和他一起玩 Minecraft（不是旁观）："
@@ -1078,16 +1262,18 @@ class KiraMcPlugin(BasePlugin):
                 activity = self._describe_activity(state)
                 if activity:
                     lines.append("主人现在正在：" + activity)
-            events = list(self._recent_events)[-4:]
+            event_limit = max(1, min(24, self._cfg_int("game_event_lines", 12)))
+            events = list(self._recent_events)[-event_limit:]
             if events:
                 lines.append(
                     "最近发生："
                     + "；".join(
-                        f"{time.strftime('%H:%M', time.localtime(ts))} {str(text)[:70]}"
+                        f"{time.strftime('%H:%M', time.localtime(ts))} {str(text)[:140]}"
                         for ts, text in events
                     )
                 )
-            recent = self._state.recent_chat(min(6, self._cfg_int("recent_chat_lines", 6)))
+            chat_limit = max(1, min(12, self._cfg_int("recent_chat_lines", 10)))
+            recent = self._state.recent_chat(chat_limit)
             if recent:
                 lines.append(
                     "最近的游戏内聊天："
@@ -1099,6 +1285,11 @@ class KiraMcPlugin(BasePlugin):
             if game_turn:
                 self._game_turns[sid] = time.time() + 180.0
             recent_game = bool(self._last_game_inbound_ts) and (time.time() - self._last_game_inbound_ts) < 180
+            if self._cmd_enabled():
+                lines.append(
+                    "需要改时间/天气/给物品/传送/加效果时，直接调用 mc_run_command 执行，"
+                    "不要只口头答应或说做不到。"
+                )
             if game_turn or recent_game:
                 lines.append(
                     "主人现在就在游戏里，这一轮把注意力放在他和游戏上：直接回应他说的事、顺着游戏里的情况聊。"
@@ -1259,7 +1450,8 @@ class KiraMcPlugin(BasePlugin):
 
     async def _sync_game_model(self) -> None:
         """MC 打开时切到所选模型并套用思考档位；关闭后恢复默认与原始配置。"""
-        if not self._merge_sid:
+        sid = self._active_sid()
+        if not sid:
             return
         enabled = self._cfg_bool("mc_think_enabled", True)
         ref = self._cfg_str("mc_think_model", "").strip() if enabled else ""
@@ -1275,7 +1467,7 @@ class KiraMcPlugin(BasePlugin):
                     return
                 self._think_effort_applied = effort
             try:
-                await self.ctx.session_mgr.update_session(self._merge_sid, llm_model=want)
+                await self.ctx.session_mgr.update_session(sid, llm_model=want)
                 self._model_ref = want
                 logger.info("%s 会话模型已切换：%s（思考 %s）", _TAG, want, effort)
             except Exception:  # noqa: BLE001
@@ -1286,7 +1478,7 @@ class KiraMcPlugin(BasePlugin):
         self._think_effort_applied = None
         if self._model_ref not in ("__unset__", None):
             try:
-                await self.ctx.session_mgr.update_session(self._merge_sid, llm_model=None)
+                await self.ctx.session_mgr.update_session(sid, llm_model=None)
                 logger.info("%s 会话模型已恢复：默认", _TAG)
             except Exception:  # noqa: BLE001
                 logger.warning("%s 恢复会话模型失败", _TAG, exc_info=True)
@@ -1389,7 +1581,7 @@ class KiraMcPlugin(BasePlugin):
             return
         if now - self._last_proactive_event < 60.0:
             return
-        sid = self._merge_sid
+        sid = self._active_sid()
         if not sid:
             return
         prompt = (
@@ -1528,7 +1720,10 @@ class KiraMcPlugin(BasePlugin):
             "ok": True,
             "connected": bool(state and (time.time() - state.updated_at) < 30),
             "state": state.to_dict() if state else None,
-            "recent_chat": [[who, what] for who, what in (self._state.recent_chat(8) if self._state else [])],
+            "recent_chat": [[who, what] for who, what in (self._state.recent_chat(12) if self._state else [])],
+            "recent_events": [
+                [int(ts), str(text)[:200]] for ts, text in list(self._recent_events)[-12:]
+            ],
         }
         return json.dumps(payload, ensure_ascii=False)
 
@@ -1748,7 +1943,7 @@ class KiraMcPlugin(BasePlugin):
     @register.tool(
         name="mc_run_command",
         description=(
-            "在主人的 Minecraft 里以他的身份执行一条原版指令（走数据包，不占用他的聊天输入框）。"
+            "在主人的 Minecraft 里以他的身份执行一条指令（原版或已安装模组，如 /projecte setemc；走数据包，不占用聊天输入框）。"
             "只有主人明确要求改时间/天气/给物品/传送/加效果等才调用，用标准语法，例如 "
             "/give @s diamond 3、/time set day、/effect give @s speed 60 1。"
             "受插件白名单限制（/op、/ban、/stop 等永远禁止）；执行前不要说废话，执行后简短说明做了什么。"

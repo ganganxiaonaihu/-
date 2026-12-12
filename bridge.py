@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from aiohttp import web
@@ -78,6 +78,11 @@ class GameState:
     look: str = ""
     yaw: float | None = None
     pitch: float | None = None
+    inventory: list[str] = field(default_factory=list)
+    inventory_count: int = 0
+    effects: list[str] = field(default_factory=list)
+    nearby_monsters: int = 0
+    nearby_entities: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -106,6 +111,11 @@ class GameState:
             "look": self.look,
             "yaw": self.yaw,
             "pitch": self.pitch,
+            "inventory": list(self.inventory),
+            "inventory_count": self.inventory_count,
+            "effects": list(self.effects),
+            "nearby_monsters": self.nearby_monsters,
+            "nearby_entities": self.nearby_entities,
         }
 
 
@@ -114,6 +124,7 @@ _STATE_FIELDS = (
     "weather", "game_time", "alive",
     "held", "using_item", "armor", "xp", "sprint", "sneak",
     "water", "ground", "sleep", "ride", "look", "yaw", "pitch",
+    "inventory", "inventory_count", "effects", "nearby_monsters", "nearby_entities",
 )
 
 
@@ -165,8 +176,12 @@ class BridgeState:
                 try:
                     if key in ("hp", "x", "y", "z", "yaw", "pitch"):
                         value = float(value)
-                    elif key in ("food", "game_time", "armor", "xp"):
+                    elif key in ("food", "game_time", "armor", "xp", "inventory_count", "nearby_monsters", "nearby_entities"):
                         value = int(value)
+                    elif key == "effects":
+                        value = [str(x)[:60] for x in value][:16] if isinstance(value, list) else []
+                    elif key == "inventory":
+                        value = [str(x)[:80] for x in value][:48] if isinstance(value, list) else []
                     elif key in ("alive", "sprint", "sneak", "water", "ground", "sleep", "ride"):
                         value = value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
                     else:

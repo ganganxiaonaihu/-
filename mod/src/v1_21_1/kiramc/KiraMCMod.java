@@ -1,12 +1,18 @@
 package kiramc;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.food.FoodData;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -146,6 +152,40 @@ public final class KiraMCMod {
             // ---- 玩家在做什么 ----
             ItemStack held = player.getMainHandItem();
             state.addProperty("held", held.isEmpty() ? "" : held.getHoverName().getString());
+            try {
+                Inventory inv = player.getInventory();
+                JsonArray items = new JsonArray();
+                int used = 0;
+                for (int i = 0; i < inv.getContainerSize(); i++) {
+                    ItemStack stack = inv.getItem(i);
+                    if (stack == null || stack.isEmpty()) {
+                        continue;
+                    }
+                    items.add(stack.getCount() + "x " + stack.getHoverName().getString());
+                    used++;
+                }
+                state.add("inventory", items);
+                state.addProperty("inventory_count", used);
+            } catch (Throwable ignored) {
+                // 取不到背包就不上报
+            }
+            try {
+                JsonArray effects = new JsonArray();
+                for (MobEffectInstance effect : player.getActiveEffects()) {
+                    effects.add(effect.getEffect().value().getDisplayName().getString()
+                            + " " + (effect.getAmplifier() + 1) + "级");
+                }
+                state.add("effects", effects);
+            } catch (Throwable ignored) {
+                // 取不到效果就不上报
+            }
+            try {
+                AABB box = player.getBoundingBox().inflate(16.0D);
+                state.addProperty("nearby_monsters", minecraft.level.getEntitiesOfClass(Monster.class, box).size());
+                state.addProperty("nearby_entities", minecraft.level.getEntitiesOfClass(Mob.class, box).size());
+            } catch (Throwable ignored) {
+                // 取不到附近实体就不上报
+            }
             state.addProperty("armor", player.getArmorValue());
             state.addProperty("xp", player.experienceLevel);
             state.addProperty("sprint", player.isSprinting());

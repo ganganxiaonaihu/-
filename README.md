@@ -18,7 +18,7 @@ A KiraAI plugin that connects Minecraft to your AI companion:
 - type `#` + a message in the Minecraft chat box to talk to her privately;
 - her reply is shown in the chat bar **and** spoken with the global default TTS;
 - hold `V` to talk (speech is recognized with the global default STT);
-- she can run vanilla commands for you without touching the chat box;
+- she can run vanilla or mod commands for you without touching the chat box;
 - she knows your health, food, dimension, coordinates, weather, held item, what you are looking at, and more;
 - she proactively comments on villages, diamonds, creepers, low health, nightfall, advancements, rain, lava, pets, and other events.
 
@@ -30,10 +30,10 @@ A KiraAI plugin that connects Minecraft to your AI companion:
 | Normal chat | She hears ordinary chat too (can be disabled) |
 | Hold-to-talk | Hold `V`, release to send; uses the global default STT |
 | TTS replies | Text in chat + local playback with the global default TTS |
-| Commands | She can execute vanilla commands via packets (allowlist + rate limit in plugin config) |
-| Game state | Health/food/dimension/coords/weather/time/held item/look target/movement state, refreshed every 5 s |
+| Commands | She can execute vanilla or mod commands via packets (allowlist + rate limit in plugin config) |
+| Game state | Health/food/dimension/coords/weather/time/held item/look target/movement state + inventory, effects, nearby mobs, refreshed every 5 s |
 | Proactive events | Village, rare ore, pickups, fishing, advancements, creeper, mobs, low HP, hurt, death, AFK, rain, thunder, night, sunrise, nether/end, tool durability, level-up, spawner, enderman, lava, chest, dropped items, pets, hunger |
-| Session merging | Game chat can be merged into your everyday session (shared memory), or kept in a dedicated one |
+| Session merging | Game chat can be kept in its own session and compressed into a short memory for your everyday session |
 | Log fallback | Without the mod, the plugin can still follow the game through `latest.log` (any MC version, text only) |
 
 ## Install
@@ -44,8 +44,8 @@ A KiraAI plugin that connects Minecraft to your AI companion:
 
 | Minecraft | Loader | Mod file |
 | --- | --- | --- |
-| 1.20.1 | Forge 47.x | `kiramc-forge-1.20.1-1.8.0.jar` |
-| 1.21.1 | NeoForge 21.1.x | `kiramc-neoforge-1.21.1-1.5.0.jar` |
+| 1.20.1 | Forge 47.x | `kiramc-forge-1.20.1-1.8.1.jar` |
+| 1.21.1 | NeoForge 21.1.x | `kiramc-neoforge-1.21.1-1.5.1.jar` |
 
 4. Launch the game. When `[Kira] Connected to KiraAI` appears in chat, enter a world and press `V` or type `#hello`.
 

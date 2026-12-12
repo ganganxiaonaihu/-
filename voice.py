@@ -178,12 +178,42 @@ def _play_mp3_powershell(abs_path: str) -> tuple[bool, str]:
         return False, f"powershell failed: {exc}"
 
 
+def normalize_wav_header(path: str) -> str:
+    """把流式 WAV 的 data/RIFF 长度改成真实值，避免播放器在结尾截断。"""
+    try:
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read())
+        if len(data) < 44 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+            return path
+        pos = 12
+        while pos + 8 <= len(data):
+            chunk_id = bytes(data[pos:pos + 4])
+            size = struct.unpack("<I", data[pos + 4:pos + 8])[0]
+            if chunk_id == b"data":
+                actual = len(data) - (pos + 8)
+                if size != actual:
+                    data[pos + 4:pos + 8] = struct.pack("<I", actual)
+                    data[4:8] = struct.pack("<I", len(data) - 8)
+                    with open(path, "wb") as fh:
+                        fh.write(data)
+                    _LOG.info("kira_mc: 已修正 WAV 头长度 %s -> %s", size, actual)
+                return path
+            if size in (0xFFFFFFFF, 0x7FFFFFFF, 0x3FFFFFED) or size > len(data):
+                break
+            pos += 8 + size + (size & 1)
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("kira_mc: 修正 WAV 头失败 %s: %s", path, exc)
+    return path
+
+
 def play_audio(path: str, *, volume: int = 100, timeout: float = 180.0) -> bool:
     """后台播放一个音频文件（mp3/wav）；立刻返回是否成功开始。"""
     if not path or not os.path.isfile(path):
         _LOG.warning("kira_mc: 播放失败，文件不存在: %s", path)
         return False
     abs_path = os.path.abspath(path).replace('"', "'")
+    if abs_path.lower().endswith(".wav"):
+        normalize_wav_header(abs_path)
 
     if _IS_WINDOWS and _winmm is not None:
         stop_audio()

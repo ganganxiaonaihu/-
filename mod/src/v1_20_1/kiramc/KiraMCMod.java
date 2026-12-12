@@ -1,11 +1,17 @@
 package kiramc;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.food.FoodData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -152,6 +158,40 @@ public final class KiraMCMod {
             // ---- 玩家在做什么 ----
             ItemStack held = player.m_21205_();
             state.addProperty("held", held.m_41619_() ? "" : held.m_41786_().getString());
+            // 背包/快捷栏/护甲/副手：只上报非空物品，插件据此知道她手里和包里有什么
+            try {
+                Inventory inv = player.m_150109_();
+                JsonArray items = new JsonArray();
+                int used = 0;
+                for (int i = 0; i < inv.m_6643_(); i++) {
+                    ItemStack stack = inv.m_8020_(i);
+                    if (stack == null || stack.m_41619_()) {
+                        continue;
+                    }
+                    items.add(stack.m_41613_() + "x " + stack.m_41786_().getString());
+                    used++;
+                }
+                state.add("inventory", items);
+                state.addProperty("inventory_count", used);
+            } catch (Throwable ignored) {
+                // 取不到背包就不上报
+            }
+            try {
+                JsonArray effects = new JsonArray();
+                for (MobEffectInstance effect : player.m_21220_()) {
+                    effects.add(effect.m_19544_().m_19481_() + " " + (effect.m_19564_() + 1) + "级");
+                }
+                state.add("effects", effects);
+            } catch (Throwable ignored) {
+                // 取不到效果就不上报
+            }
+            try {
+                AABB box = player.m_20191_().m_82400_(16.0D);
+                state.addProperty("nearby_monsters", minecraft.f_91073_.m_45976_(Monster.class, box).size());
+                state.addProperty("nearby_entities", minecraft.f_91073_.m_45976_(Mob.class, box).size());
+            } catch (Throwable ignored) {
+                // 取不到附近实体就不上报
+            }
             state.addProperty("armor", player.m_21230_());
             state.addProperty("xp", player.f_36078_);
             state.addProperty("sprint", player.m_20142_());
